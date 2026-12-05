@@ -164,7 +164,7 @@ Each class has the same settings:
 
 | Setting | Options |
 |---|---|
-| **Sound** | `silent`: no sound or vibration. `normal`: the phone's normal notification sound, so silent mode and Do Not Disturb mute it. `alarm`: plays on the alarm audio stream and breaks through silent mode and Do Not Disturb. |
+| **Sound** | `silent`: no sound or vibration. `normal`: the phone's normal notification sound, so silent mode and Do Not Disturb mute it. `alarm`: plays on the alarm audio stream and breaks through silent mode and Do Not Disturb. `speak`: like `alarm`, and the phone also reads the message aloud at full volume (Android TTS on `alarm_stream_max`). |
 | **Swipe to dismiss** | Whether the notification can be swiped away, or stays (Android `persistent`) until it is cleared by auto-dismiss or tapped. |
 | **Auto-dismiss** | Clear the notification this many minutes after its cause ends (the camera stops seeing a person, the area becomes occupied by a known person, and so on), or `0` to keep it until dismissed. |
 
@@ -177,7 +177,19 @@ Every notification also:
 - Is sent with high priority and `ttl: 0`, so Android delivers it
   immediately.
 - Has a button that opens the related camera in the Companion app, when
-  there is one.
+  there is one, and optionally a second button that opens a dashboard path
+  you choose (for example a cameras dashboard).
+
+Alarm notifications (`motion` and `door`) also have two buttons:
+
+- **Sound alarm:** runs the **siren actions** you configure on the
+  notifier, for example playing a tune on the buzzers of your presence
+  sensors or turning on a siren.
+- **Disable alarms:** turns off the security mode helper, which stops any
+  further `motion` and `door` alarms until it is turned back on.
+
+The notifier waits a configurable time (default 10 minutes) for a button
+press, and ignores it after that.
 
 Notes:
 
