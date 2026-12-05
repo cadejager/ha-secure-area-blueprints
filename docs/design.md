@@ -64,7 +64,7 @@ run a timer.
 
 ### Presence sensor triggers in an area
 
-- `vacant` → **possible intrusion** (see *Alarms*), unless the detection is
+- `vacant` → **`motion` alarm** (see *Alarms*), unless the detection is
   explained by a door that opened from an occupied area moments before, or the
   area is suppressed for the vacuum. The area becomes `occupied`
   (or `held` if all its doors are closed).
@@ -82,7 +82,7 @@ run a timer.
 - If either side is `occupied`, `held` or `checking`: any `vacant` side becomes
   `occupied`, and any `held` side becomes `occupied` (its timer restarts).
 - If **both** sides are `vacant`:
-  - **Interior door:** possible intrusion immediately.
+  - **Interior door:** `door` alarm immediately.
   - **Exterior door:** wait a grace period (default 30 s) for an **arrival**
     (the number of `person` entities at home increases). If none arrives,
     raise an alarm. If Outside is `occupied`, an exterior door never raises
@@ -118,7 +118,7 @@ Camera coverage is assumed to be partial.
 ### Robot vacuum
 
 While the vacuum entity is cleaning (plus a short cooldown after it docks),
-presence in an area does not count as intrusion if the vacuum could have
+presence in an area does not raise a `motion` alarm if the vacuum could have
 reached it: the area is the vacuum's dock area, or every door on the path from
 the dock area is open. An area that became reachable during a run stays
 suppressed until the run ends, in case the vacuum is shut in. Door events are
@@ -137,7 +137,7 @@ Blueprints never send notifications directly. They fire a Home Assistant event,
 `secure_areas_alert`, with data such as:
 
 ```yaml
-kind: intrusion | door | outside_activity
+kind: motion | door | outside_activity
 area: <secure area name>
 entity_id: <sensor or door that caused it>
 message: <human-readable text>
@@ -152,8 +152,13 @@ Each notifier has three notification classes:
 
 1. **Alarm while this person is home**
 2. **Alarm while this person is away**
-3. **Outside activity:** someone seen by an outside camera. Can include a
-   camera snapshot.
+3. **Outside activity:** someone seen by an outside camera.
+
+Every notification can include a camera snapshot. The Outside blueprint pairs
+each camera person sensor with its camera entity, and each exterior door with
+the camera that watches it, so an outside activity notification shows the
+person at that door, and a `door` alarm on an exterior door shows that door's
+camera.
 
 Each class has the same settings:
 
@@ -176,13 +181,13 @@ Notes:
 
 One `input_boolean` helper turns alarms on or off for the whole system. When it
 is off, occupancy is still tracked (for lights, media and so on) and no
-`intrusion` or `door` alerts fire. Outside activity alerts fire either way.
+`motion` or `door` alerts fire. Outside activity alerts fire either way.
 
 ## Blueprints
 
 | Blueprint | Used | Purpose |
 |---|---|---|
-| **Secure Area** | once per secure area | Presence/spillover sensors, timers, vacuum suppression, intrusion detection. |
+| **Secure Area** | once per secure area | Presence/spillover sensors, timers, vacuum suppression, `motion` alarms. |
 | **Secure Door** | once per door | Links two areas (or an area and Outside); updates both on open/close; exterior-door grace period. |
 | **Outside** | once | Exit/arrival logic, camera person sensors, Outside timeout. |
 | **Security Notifier** | once per person | Turns `secure_areas_alert` events into that person's notifications. |
