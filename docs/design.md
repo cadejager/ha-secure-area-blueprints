@@ -165,15 +165,28 @@ Each class has the same settings:
 | Setting | Options |
 |---|---|
 | **Sound** | `silent`: no sound or vibration. `normal`: the phone's normal notification sound, so silent mode and Do Not Disturb mute it. `alarm`: plays on the alarm audio stream and breaks through silent mode and Do Not Disturb. |
-| **Auto-dismiss** | Remove the notification after this many minutes, or `0` to keep it until it is dismissed. |
+| **Swipe to dismiss** | Whether the notification can be swiped away, or stays (Android `persistent`) until it is cleared by auto-dismiss or tapped. |
+| **Auto-dismiss** | Clear the notification this many minutes after its cause ends (the camera stops seeing a person, the area becomes occupied by a known person, and so on), or `0` to keep it until dismissed. |
+
+Every notification also:
+
+- Has a **tag** per source (for example per camera or per area), so a new
+  detection at the same place replaces the old notification instead of
+  stacking, and auto-dismiss can clear it with `clear_notification`. This
+  works on both Android and iOS.
+- Is sent with high priority and `ttl: 0`, so Android delivers it
+  immediately.
+- Has a button that opens the related camera in the Companion app, when
+  there is one.
 
 Notes:
 
-- `alarm` uses the Companion app's `alarm_stream` channel on Android and
-  `critical` interruption level on iOS (which needs the critical-alerts
-  permission granted in the app).
-- Auto-dismiss uses the Android `timeout` option. iOS has no equivalent, so
-  on iOS notifications stay until dismissed.
+- On Android, sound is controlled by the notification **channel**, and the
+  phone remembers a channel's sound the first time it is used. Each class
+  therefore uses its own channel name (configurable), and `alarm` uses the
+  Companion app's special `alarm_stream` channel. On iOS, `alarm` uses the
+  `critical` interruption level, which needs the critical-alerts permission
+  granted in the app.
 - While the system is being tuned, set both alarm classes to `silent` or
   `normal`.
 
