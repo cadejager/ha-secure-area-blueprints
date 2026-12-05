@@ -1,0 +1,197 @@
+# Secure Area Blueprints: Design
+
+Status: **draft for review.** No blueprints exist yet. This document describes
+what they will do so the behavior can be agreed on before any YAML is written.
+
+## Goal
+
+Track whether each part of a home is occupied, using door contact sensors and
+motion/presence sensors, and treat every unoccupied part as "armed". The same
+occupancy data can drive lights, media and climate automations.
+
+The project is a set of Home Assistant **automation blueprints** plus a few
+helpers that you create yourself. No custom integration is needed, so there is
+no Python code to maintain.
+
+## Concepts
+
+### Secure area
+
+A **secure area** is one or more Home Assistant areas with no door between
+them, for example a living room, kitchen and hallway that are open to each
+other. Doors separate secure areas from each other. A special **Outside** area
+is on the far side of every exterior door.
+
+### Sensor roles
+
+Each presence/motion sensor (or each zone of a multi-zone sensor) is assigned
+to a secure area in one of two roles:
+
+| Role | Meaning | Can mark the area occupied? | Can raise an alarm? |
+|---|---|---|---|
+| **Presence** | Detection means someone is inside this area. | Yes | Yes |
+| **Spillover** | Can also see beyond the area, for example into the hallway through a doorway. | No: it can only keep an already occupied area occupied. | No |
+
+No area is assumed to be fully covered. A presence sensor that sees nothing
+never proves an area is empty on its own; emptiness is decided by a timeout
+(see below) and by door state.
+
+### Area states
+
+Each secure area has one state, stored in an `input_select` helper:
+
+| State | Meaning |
+|---|---|
+| `vacant` | Nobody is believed to be inside. The area is effectively **armed**. |
+| `occupied` | Someone is inside, and at least one of its doors is open (or it has no doors). |
+| `held` | Someone was detected inside **after** every door to the area closed. Stays occupied with no timeout until a door opens. This covers someone asleep out of a sensor's view. |
+| `checking` | A door just closed; the area is waiting for activity to decide between `held`/`occupied` and `vacant`. |
+
+### Timeouts
+
+Each area has its own timeout (a `timer` helper), configurable per area:
+
+- **Vacate timeout:** how long an `occupied` area with no presence or
+  spillover activity waits before becoming `vacant`. Bedrooms and living
+  rooms usually need long values; rooms with nowhere to sit can be short.
+- **Checking timeout:** how long a `checking` area waits for activity after a
+  door closes before becoming `vacant`.
+
+Any presence or spillover activity restarts the timer. `held` areas do not
+run a timer.
+
+## Behavior
+
+### Presence sensor triggers in an area
+
+- `vacant` → **possible intrusion** (see *Alarms*), unless the detection is
+  explained by a door that opened from an occupied area moments before, or the
+  area is suppressed for the vacuum. The area becomes `occupied`
+  (or `held` if all its doors are closed).
+- `checking` → `held` if all its doors are closed, else `occupied`.
+- `occupied` → restart the vacate timer; becomes `held` if all doors closed.
+- `held` → no change.
+
+### Spillover sensor triggers
+
+- `occupied` / `checking` → restart the timer (does not change state).
+- `held` / `vacant` → ignored.
+
+### A door opens
+
+- If either side is `occupied`, `held` or `checking`: any `vacant` side becomes
+  `occupied`, and any `held` side becomes `occupied` (its timer restarts).
+- If **both** sides are `vacant`:
+  - **Interior door:** possible intrusion immediately.
+  - **Exterior door:** wait a grace period (default 30 s) for an **arrival**
+    (the number of `person` entities at home increases). If none arrives,
+    raise an alarm. If Outside is `occupied`, an exterior door never raises
+    an alarm.
+
+### A door closes
+
+Both sides that are not `vacant` become `checking`, and each starts its
+checking timer. Detection on a side then resolves it to `held`/`occupied`;
+silence resolves it to `vacant`.
+
+### Outside
+
+Outside has no motion sensors of its own; its state comes from doors, people
+and optional camera person detection (for example Frigate occupancy sensors).
+Camera coverage is assumed to be partial.
+
+- **Exit:** an exterior door opens from an occupied inside area → Outside
+  becomes `occupied`.
+- **Arrival:** the number of people home increases **and**, within a
+  configurable window, a camera detects a person or an exterior door opens →
+  Outside becomes `occupied`. An increase with neither (for example a phone
+  rejoining Wi-Fi while its owner is inside) changes nothing.
+- **Stays occupied** while you are outside, even if no door opens for a long
+  time. Camera detections restart its timeout.
+- **Becomes vacant** when:
+  - someone comes inside and no camera sees a person for a few minutes, or
+  - the number of people home decreases (someone left), or
+  - its long safety timeout expires.
+- A camera detection while Outside is `vacant` never marks it occupied on its
+  own; it only raises an **outside activity** notification.
+
+### Robot vacuum
+
+While the vacuum entity is cleaning (plus a short cooldown after it docks),
+presence in an area does not count as intrusion if the vacuum could have
+reached it: the area is the vacuum's dock area, or every door on the path from
+the dock area is open. An area that became reachable during a run stays
+suppressed until the run ends, in case the vacuum is shut in. Door events are
+still processed normally during a run.
+
+### Away mode
+
+There is no separate away mode. When nobody is home and every area is
+`vacant`, every area is armed and every exterior door needs an arrival within
+its grace period. A guest left at home keeps their area occupied, so leaving
+does not arm the area they are in.
+
+## Alarms and notifications
+
+Blueprints never send notifications directly. They fire a Home Assistant event,
+`secure_areas_alert`, with data such as:
+
+```yaml
+kind: intrusion | door | outside_activity
+area: <secure area name>
+entity_id: <sensor or door that caused it>
+message: <human-readable text>
+shadow: true | false
+```
+
+A **notifier** blueprint, used once per person, listens for these events and
+runs actions that you build in the Home Assistant UI. Whether a person counts
+as home or away comes from their own `person` entity. Each notifier has
+separate action inputs for:
+
+1. **Alarm while this person is home:** for example urgent, breaking through
+   silent mode or speaking aloud.
+2. **Alarm while this person is away:** for example a normal notification.
+3. **Outside activity:** for example silent, with a camera snapshot,
+   auto-dismissed.
+4. **Shadow-mode alarm:** what would have alarmed while the system is in
+   shadow mode.
+
+### Security mode
+
+One `input_select` helper sets the mode for the whole system:
+
+- `off`: occupancy is tracked, no alarms fire.
+- `shadow`: alarms fire with `shadow: true`, so they can go to a quiet
+  channel while timeouts are tuned.
+- `armed`: alarms fire normally.
+
+## Blueprints
+
+| Blueprint | Used | Purpose |
+|---|---|---|
+| **Secure Area** | once per secure area | Presence/spillover sensors, timers, vacuum suppression, intrusion detection. |
+| **Secure Door** | once per door | Links two areas (or an area and Outside); updates both on open/close; exterior-door grace period. |
+| **Outside** | once | Exit/arrival logic, camera person sensors, Outside timeout. |
+| **Security Notifier** | once per person | Turns `secure_areas_alert` events into that person's notifications. |
+
+## Helpers you create
+
+- Per secure area, including Outside: one `input_select` (options `vacant`,
+  `occupied`, `held`, `checking`) and one `timer`.
+- One `input_select` for the security mode (`off`, `shadow`, `armed`).
+
+An example YAML package that creates these will be included.
+
+## Testing
+
+Blueprints are tested in a throwaway Home Assistant instance in Docker, with
+`input_boolean` helpers standing in for doors, sensors and people, and scripted
+scenarios, for example:
+
+- Leaving through one exterior door, staying outside, returning through another.
+- Sleeping out of sensor view with the door closed.
+- A guest at home while every resident is away.
+- Presence in a closed, vacant room while the rest of the home is occupied.
+- The vacuum running with some doors open and some closed.
+- A phone dropping off and rejoining Wi-Fi while its owner is inside.

@@ -1,0 +1,7 @@
+# Local scratch files and directories
+_*
+
+# Local Home Assistant test instance data
+tests/ha-config/.storage/
+tests/ha-config/home-assistant*.log*
+tests/ha-config/*.db*
