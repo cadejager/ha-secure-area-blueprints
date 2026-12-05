@@ -141,30 +141,42 @@ kind: intrusion | door | outside_activity
 area: <secure area name>
 entity_id: <sensor or door that caused it>
 message: <human-readable text>
-shadow: true | false
 ```
 
-A **notifier** blueprint, used once per person, listens for these events and
-runs actions that you build in the Home Assistant UI. Whether a person counts
-as home or away comes from their own `person` entity. Each notifier has
-separate action inputs for:
+A **Security Notifier** blueprint, used once per person, listens for these
+events and sends that person a notification through the Home Assistant
+Companion app (`notify.mobile_app_*`). Whether the person counts as home or
+away comes from their own `person` entity.
 
-1. **Alarm while this person is home:** for example urgent, breaking through
-   silent mode or speaking aloud.
-2. **Alarm while this person is away:** for example a normal notification.
-3. **Outside activity:** for example silent, with a camera snapshot,
-   auto-dismissed.
-4. **Shadow-mode alarm:** what would have alarmed while the system is in
-   shadow mode.
+Each notifier has three notification classes:
+
+1. **Alarm while this person is home**
+2. **Alarm while this person is away**
+3. **Outside activity:** someone seen by an outside camera. Can include a
+   camera snapshot.
+
+Each class has the same settings:
+
+| Setting | Options |
+|---|---|
+| **Sound** | `silent`: no sound or vibration. `normal`: the phone's normal notification sound, so silent mode and Do Not Disturb mute it. `alarm`: plays on the alarm audio stream and breaks through silent mode and Do Not Disturb. |
+| **Auto-dismiss** | Remove the notification after this many minutes, or `0` to keep it until it is dismissed. |
+
+Notes:
+
+- `alarm` uses the Companion app's `alarm_stream` channel on Android and
+  `critical` interruption level on iOS (which needs the critical-alerts
+  permission granted in the app).
+- Auto-dismiss uses the Android `timeout` option. iOS has no equivalent, so
+  on iOS notifications stay until dismissed.
+- While the system is being tuned, set both alarm classes to `silent` or
+  `normal`.
 
 ### Security mode
 
-One `input_select` helper sets the mode for the whole system:
-
-- `off`: occupancy is tracked, no alarms fire.
-- `shadow`: alarms fire with `shadow: true`, so they can go to a quiet
-  channel while timeouts are tuned.
-- `armed`: alarms fire normally.
+One `input_boolean` helper turns alarms on or off for the whole system. When it
+is off, occupancy is still tracked (for lights, media and so on) and no
+`intrusion` or `door` alerts fire. Outside activity alerts fire either way.
 
 ## Blueprints
 
@@ -179,7 +191,7 @@ One `input_select` helper sets the mode for the whole system:
 
 - Per secure area, including Outside: one `input_select` (options `vacant`,
   `occupied`, `held`, `checking`) and one `timer`.
-- One `input_select` for the security mode (`off`, `shadow`, `armed`).
+- One `input_boolean` for the security mode (alarms on/off).
 
 An example YAML package that creates these will be included.
 
