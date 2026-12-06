@@ -607,13 +607,14 @@ def sc_camera_after_arrival():
 
 
 def sc_arrival_well_before_door():
-    """Phone joins Wi-Fi a while before the door opens (past the grace, inside the earlier window): no alarm."""
+    """Phone joins Wi-Fi a few seconds before the door opens (past the grace): Outside checking excuses it."""
     reset(home=())
     log = Log()
-    person("alice", "home"); wait(8)
+    person("alice", "home"); wait(1)
+    expect("outside after arrival", area("outside"), "checking")
+    wait(2)
     door("front", True); wait(7)
     expect_alerts(log, [])
-
 
 def sc_door_back_online_open():
     """A door sensor comes back from unavailable reporting open: occupancy tracked, no alarm."""
@@ -636,14 +637,14 @@ def sc_presence_back_online():
     expect("laundry", area("laundry"), "occupied")
 
 
-def sc_vacuum_error_suppresses():
-    """Vacuum in the error state still counts as running."""
+def sc_vacuum_paused_does_not_suppress():
+    """A paused vacuum is not moving: after the cooldown, motion alarms again."""
     reset()
-    set_state("vacuum.robot", "error"); wait(1)
+    set_state("vacuum.robot", "cleaning"); wait(1)
+    set_state("vacuum.robot", "paused"); wait(4)
     log = Log()
     sensor("main_presence", True); wait(3)
-    expect_alerts(log, [])
-
+    expect_alerts(log, ["motion"])
 
 def sc_iphone_notification():
     """iPhone notifier: speak sends no TTS follow-up; no camera button (snapshot still attached)."""
@@ -686,6 +687,71 @@ def sc_door_open_close_nobody_out():
     door("front", False); wait(6)
     expect("outside", area("outside"), "vacant")
     expect("main", area("main"), "held")
+
+
+def sc_walk_from_checking_area():
+    """Close the laundry door (main goes checking), walk into the bath through its open door: no alarm."""
+    reset()
+    door("bath", True); door("laundry", True); wait(1)
+    set_area("main", "occupied"); set_area("laundry", "occupied"); set_area("bath", "vacant")
+    sensor("main_presence", True); wait(5)
+    log = Log()
+    door("laundry", False); wait(1)
+    expect("main checking", area("main"), "checking")
+    sensor("bath_presence", True); wait(3)
+    expect_alerts(log, [])
+    expect("bath", area("bath"), "occupied")
+
+
+def sc_sensor_on_whole_time():
+    """Go into the bath, close the door, stay in view, then go still: held."""
+    reset()
+    set_area("main", "occupied")
+    door("bath", True); wait(0.3)
+    sensor("bath_presence", True); wait(1)
+    door("bath", False); wait(4)
+    expect("bath after first look", area("bath"), "held")
+    sensor("bath_presence", False); wait(5)
+    expect("bath still held", area("bath"), "held")
+
+
+def sc_held_clears_after_timeout():
+    """A held room with no presence detected becomes vacant after the clearing timeout."""
+    reset()
+    set_area("bedroom", "held"); wait(1)
+    expect("timer running", state("timer.bedroom"), "active")
+    wait(12)
+    sensor("bedroom_presence", True); wait(0.5)  # a detection restarts it
+    sensor("bedroom_presence", False); wait(12)
+    expect("still held after a detection", area("bedroom"), "held")
+    wait(10)
+    expect("bedroom", area("bedroom"), "vacant")
+
+
+def sc_guest_leaves_nobody_home():
+    """Nobody who lives here is home; a guest leaves and is seen walking off: Outside does not stay occupied."""
+    reset(home=())
+    set_area("main", "occupied")
+    sensor("main_presence", True)
+    door("front", True); wait(1)
+    expect("outside while door open", area("outside"), "occupied")
+    sensor("main_presence", False)
+    door("front", False); wait(1)
+    sensor("porch_person_occupancy", True); wait(1)
+    sensor("porch_person_occupancy", False); wait(4)
+    expect("outside", area("outside"), "vacant")
+
+
+def sc_wifi_flap_does_not_excuse_door():
+    """A phone drops off Wi-Fi briefly; the front door then opens into an empty home: door alarm."""
+    reset(home=("alice",))
+    wait(5)
+    person("alice", "not_home"); wait(1)
+    person("alice", "home"); wait(1)
+    expect("outside", area("outside"), "vacant")
+    log = Log()
+    door("front", True); wait(7)
+    expect_alerts(log, ["door"])
 
 
 SCENARIOS = {name[3:]: fn for name, fn in globals().items() if name.startswith("sc_")}

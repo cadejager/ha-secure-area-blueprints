@@ -1,5 +1,5 @@
 blueprint:
-  name: Secure Areas - Notifier
+  name: Secure Area Notifier
   author: ha-secure-area-blueprints
   description: >-
     Sends one person's phone the Secure Areas alerts, through the Home
@@ -71,6 +71,9 @@ blueprint:
                 - speak
         home_swipe:
           name: Can be swiped away
+          description: &swipe_help >-
+            Off makes the notification persistent. Android 14 and later still
+            let it be swiped away while the phone is unlocked.
           default: false
           selector:
             boolean: {}
@@ -103,6 +106,7 @@ blueprint:
           selector: *sound_selector
         away_swipe:
           name: Can be swiped away
+          description: *swipe_help
           default: true
           selector:
             boolean: {}
@@ -127,6 +131,7 @@ blueprint:
           selector: *sound_selector
         outside_swipe:
           name: Can be swiped away
+          description: *swipe_help
           default: true
           selector:
             boolean: {}

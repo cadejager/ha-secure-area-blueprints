@@ -1,5 +1,5 @@
 blueprint:
-  name: Secure Areas - Outside
+  name: Secure Area Outside
   author: ha-secure-area-blueprints
   description: >-
     Tracks whether someone who belongs here is outside the home, so an
@@ -9,12 +9,14 @@ blueprint:
 
     Outside works like a secure area whose sensors are the cameras. An
     exterior door opening from an occupied inside area marks it occupied;
-    when the door closes it re-checks, and stays occupied only if a camera
-    sees a person within the checking timeout. A person who was away for at
-    least the minimum time arriving home while a camera sees a person also
-    marks it occupied. It becomes vacant when someone leaves home, or after
-    the safety timeout with no camera detections. A camera detection alone
-    never marks Outside occupied.
+    when the door closes it re-checks. A resident arriving home (after being
+    away at least the minimum time) marks it checking, which also tells the
+    exterior doors that someone is about to come in. While checking, a
+    camera seeing a person makes it occupied; otherwise it becomes vacant
+    after the checking timeout. It becomes vacant when someone leaves home,
+    or after the clearing timeout with no camera detections. Cameras only
+    confirm or extend Outside while at least one resident is home, and a
+    camera detection alone never marks Outside occupied.
   domain: automation
   source_url: https://github.com/cadejager/ha-secure-area-blueprints/blob/main/blueprints/automation/secure_areas/outside.yaml
   input:
@@ -73,15 +75,6 @@ blueprint:
     timing:
       name: Timing
       input:
-        arrival_window:
-          name: Arrival window
-          description: >-
-            A person arriving home and a camera seeing a person within this
-            time of each other marks Outside occupied.
-          default:
-            minutes: 5
-          selector:
-            duration: {}
         min_away:
           name: Minimum time away
           description: >-
@@ -95,14 +88,16 @@ blueprint:
         checking_timeout:
           name: Checking timeout
           description: >-
-            After an exterior door closes, Outside becomes vacant unless a
-            camera sees a person within this time.
+            After an exterior door closes, or a resident arrives home,
+            Outside becomes vacant unless a camera sees a person within this
+            time. It is also how long after an arrival the exterior doors
+            treat someone coming in as expected.
           default:
-            minutes: 3
+            minutes: 5
           selector:
             duration: {}
         safety_timeout:
-          name: Safety timeout
+          name: Clearing timeout
           description: >-
             Outside becomes vacant after this long with no camera detections,
             even if nobody came in.
@@ -156,15 +151,9 @@ variables:
   sensors: !input person_sensors
   camera_map: !input camera_map
   notify_activity: !input notify_activity
-  arrival_input: !input arrival_window
   min_away_input: !input min_away
   checking_input: !input checking_timeout
   safety_input: !input safety_timeout
-  arrival_s: >-
-    {% set d = arrival_input %}
-    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
-      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
-    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
   checking_s: >-
     {% set d = checking_input %}
     {% if d is mapping %}{% set s = d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
@@ -184,10 +173,7 @@ variables:
     {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
   current: "{{ states(state_entity) }}"
   any_camera: "{{ sensors | select('is_state', 'on') | list | count > 0 }}"
-  camera_recent: >-
-    {{ any_camera or (sensors | count > 0 and expand(sensors)
-       | selectattr('last_changed', '>', now() - timedelta(seconds=arrival_s | float))
-       | list | count > 0) }}
+  resident_home: "{{ people | select('is_state', 'home') | list | count > 0 }}"
 
 actions:
   - choose:
@@ -218,6 +204,10 @@ actions:
                   camera: "{{ camera }}"
                   tag: "secure_areas_outside_{{ sensor.split('.')[1] }}"
                   message: "Person detected: {{ place }}"
+          # Cameras only confirm or extend Outside while a resident is home:
+          # with nobody home, a person outside is not one of us.
+          - condition: template
+            value_template: "{{ resident_home }}"
           - choose:
               - conditions: "{{ current == 'occupied' }}"
                 sequence:
@@ -243,8 +233,9 @@ actions:
               entity_id: "{{ trigger.entity_id }}"
               tag: "secure_areas_outside_{{ trigger.entity_id.split('.')[1] }}"
 
-      # Someone who was really away arrived home, and a camera saw a person
-      # around then (just before, or within the arrival window after).
+      # Someone who was really away arrived home: they are outside, about
+      # to come in. Checking lets the exterior doors expect them, and a
+      # camera seeing them confirms it.
       - conditions: "{{ trigger.id == 'arrived' }}"
         sequence:
           - condition: template
@@ -252,24 +243,12 @@ actions:
               {{ trigger.from_state is not none
                  and trigger.from_state.state not in ['home', 'unknown', 'unavailable']
                  and (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() >= min_away_s
-                 and current == 'vacant' }}
-          - if:
-              - condition: template
-                value_template: "{{ not camera_recent }}"
-            then:
-              - condition: template
-                value_template: "{{ sensors | count > 0 }}"
-              - wait_template: "{{ sensors | select('is_state', 'on') | list | count > 0 }}"
-                timeout:
-                  seconds: "{{ arrival_s }}"
-                continue_on_timeout: false
-          - condition: template
-            value_template: "{{ is_state(state_entity, 'vacant') }}"
+                 and is_state(state_entity, 'vacant') }}
           - action: input_select.select_option
             target:
               entity_id: "{{ state_entity }}"
             data:
-              option: occupied
+              option: checking
 
       # Home Assistant started or automations reloaded: restart a timer the
       # restart lost.
@@ -327,9 +306,13 @@ actions:
       # The timer ran out.
       - conditions: "{{ trigger.id == 'timer_finished' }}"
         sequence:
+          # Ignore a finish that raced with a state change or a restart.
+          - condition: template
+            value_template: >-
+              {{ is_state(state_entity, current) and not is_state(timer_entity, 'active') }}
           - if:
               - condition: template
-                value_template: "{{ any_camera }}"
+                value_template: "{{ any_camera and resident_home }}"
             then:
               - if:
                   - condition: template

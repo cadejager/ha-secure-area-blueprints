@@ -44,7 +44,7 @@ Each secure area has one state, stored in an `input_select` helper:
 |---|---|
 | `vacant` | Nobody is believed to be inside. The area is effectively **armed**. |
 | `occupied` | Someone is inside, and at least one of its doors is open (or it has no doors). |
-| `held` | Someone was detected inside **after** every door to the area closed. Stays occupied with no timeout until a door opens. This covers someone asleep out of a sensor's view. |
+| `held` | Someone was detected inside **after** every door to the area closed. Stays occupied until a door opens, or until the clearing timeout passes with no presence detected. This covers someone asleep out of a sensor's view. |
 | `checking` | A door just closed; the area is waiting for activity to decide between `held`/`occupied` and `vacant`. |
 
 ### Timeouts
@@ -55,17 +55,21 @@ Each area has its own timeout (a `timer` helper), configurable per area:
   spillover activity waits before becoming `vacant`. Bedrooms and living
   rooms usually need long values; rooms with nowhere to sit can be short.
 - **Checking timeout:** how long a `checking` area waits for activity after a
-  door closes before becoming `vacant`.
+  door closes before becoming `vacant`. Bedrooms need a long one (for
+  example 15 minutes) so someone lying still is picked up.
+- **Clearing timeout:** how long a `held` area goes with no presence detected
+  before becoming `vacant`, so a false detection cannot leave a closed room
+  disarmed forever. Suggested: 1 hour for bathrooms, 3 hours for common
+  areas, 10 hours for bedrooms. Only presence sensors restart it.
 
-Any presence or spillover activity restarts the timer. `held` areas do not
-run a timer.
+Any presence or spillover activity restarts the vacate and checking timers.
 
 ## Behavior
 
 ### Presence sensor triggers in an area
 
 - `vacant` → **`motion` alarm** (see *Alarms*), unless:
-  - one of its doors is **open to an `occupied` or `held` area** (someone
+  - one of its doors is **open to an `occupied`, `held` or `checking` area** (someone
     walked in from there; the area becomes `occupied`). An area whose door
     is open next to an occupied one is in effect disarmed, and re-arms once
     that neighbor and then the area itself time out;
@@ -81,12 +85,22 @@ run a timer.
   it, as it swings shut. The checking timeout still decides.
 - `occupied` → restart the vacate timer; becomes `held` if all doors are
   closed (outside the settle time).
-- `held` → no change.
+- `held` → restart the clearing timeout.
 
 A Secure Area asks the Secure Doors about open doors with a
 `secure_areas_motion_check` event during its alarm confirmation delay; a door
-that is open with an `occupied` or `held` area on its other side marks the
-asking area `occupied`.
+that is open with an `occupied`, `held` or `checking` area on its other side
+marks the asking area `occupied`.
+
+### Deciding a `checking` area
+
+A `checking` area becomes `held` (all doors closed) or `occupied` when a
+presence sensor turns on after the door-close settle time, or when a
+presence sensor is **still on** at the first look, which comes after the
+settle time plus the **sensor clear delay** (default 30 s: set it to at least
+your sensors' hold time). This catches someone who stays in view the whole
+time. Otherwise it keeps waiting until the checking timeout, then becomes
+`vacant`.
 
 ### Sensors coming back online, and restarts
 
@@ -94,10 +108,11 @@ asking area `occupied`.
   areas as if it opened, but raises no alarm (it may have opened long ago).
 - A presence sensor that comes back from `unavailable` already detecting
   marks a `vacant` area `occupied`, with no alarm.
-- When Home Assistant starts or automations reload, an `occupied` or
-  `checking` area (and Outside) whose timer is not running gets its timer
-  restarted. A `held` area stays held: re-arming a room where someone may be
-  asleep is worse than leaving it disarmed until a door opens.
+- When Home Assistant starts or automations reload, an area (and Outside)
+  whose timer is not running gets its timer restarted from the full
+  timeout. A `held` area stays held until its clearing timeout.
+- A timer that finishes just as the area's state changes is ignored, so a
+  stale finish cannot skip the checking period.
 
 ### Spillover sensor triggers
 
@@ -111,11 +126,11 @@ asking area `occupied`.
   Which way anyone went is not guessed; it is settled when the door closes.
 - If **both** sides are `vacant`:
   - **Interior door:** `door` alarm immediately.
-  - **Exterior door:** wait a grace period (default 30 s) for an **arrival**
-    (the number of `person` entities at home increases). An arrival in the
-    *earlier arrival window* (default 2 min) before the door opened also
-    counts. If none arrives, raise an alarm. Outside is not marked occupied
-    from an empty inside.
+  - **Exterior door:** wait a grace period (default 30 s) for Outside to
+    stop being `vacant`, which is what a resident arriving home does (see
+    *Outside*). If it stays vacant, raise an alarm. An arrival shortly before
+    the door opened has already made Outside `checking`, so the door is not
+    an alarm at all. Outside is not marked occupied from an empty inside.
 
 ### A door closes
 
@@ -131,31 +146,37 @@ to be partial.
 
 - **Door opens** from an occupied inside area → Outside becomes `occupied`.
 - **Door closes** → Outside becomes `checking`. A camera detecting a person
-  within its checking timeout (default 3 min) makes it `occupied`; otherwise
+  within its checking timeout (default 5 min) makes it `occupied`; otherwise
   it becomes `vacant`. So someone who goes out and is never seen by a camera
   is not tracked as outside, and coming back in to an empty home needs an
   arrival like any entry.
 - **Arrival:** a person who was away for at least the **minimum time away**
-  (default 10 min) arrives home **and**, within a configurable window, a
-  camera detects a person → Outside becomes `occupied`. A phone that only
-  briefly dropped off Wi-Fi, or a person changing from `unknown` at a
-  restart, is not an arrival.
+  (default 10 min) arrives home → Outside becomes `checking`. They are
+  outside and about to come in, so the exterior doors expect them for the
+  checking timeout, and a camera seeing them makes Outside `occupied`. A
+  phone that only briefly dropped off Wi-Fi, or a person changing from
+  `unknown` at a restart, is not an arrival.
 - **Stays occupied** while cameras keep seeing people; each detection
-  restarts its safety timeout.
+  restarts its clearing timeout.
 - **Becomes vacant** when the number of people home decreases (someone
-  left), or after the safety timeout (default 1 h) with no detections.
+  left), or after the clearing timeout (default 1 h) with no detections.
+- Cameras only confirm or extend Outside while **at least one resident is
+  home**. With nobody home, a guest or cleaner seen leaving does not keep
+  Outside occupied (which would disarm the exterior doors).
 - A camera detection while Outside is `vacant` never marks it occupied on its
   own; it only raises an **outside activity** notification.
 
 ### Robot vacuum
 
-While the vacuum entity is cleaning (plus a short cooldown after it docks),
-presence in an area does not raise a `motion` alarm if the vacuum could have
-reached it: the area is the vacuum's dock area, or every door on the path from
-the dock area is open. An area that became reachable during a run stays
-suppressed until the run ends, in case the vacuum is shut in. The `error`
-state counts as running. Door events are still processed normally during a
-run.
+While the vacuum is moving (`cleaning` or `returning`), plus a short cooldown
+after it stops, presence in an area does not raise a `motion` alarm if the
+vacuum could have reached it: the area is the vacuum's dock area, or every
+door on the path from the dock area is open. An area that became reachable
+during a run stays suppressed while the vacuum moves, in case it is shut in.
+A paused or stuck (`error`) vacuum is not moving, so it does not suppress
+alarms once the cooldown passes. The vacuum is checked again after the alarm
+confirmation delay, in case it started moving just before it reported
+cleaning. Door events are still processed normally during a run.
 
 Known limitation: "during the run" means since the vacuum's last state
 change, so pausing and resuming, or returning to the dock, forgets doors that
@@ -256,8 +277,8 @@ is off, occupancy is still tracked (for lights, media and so on) and no
 |---|---|---|
 | **Secure Area** | once per secure area | Presence/spillover sensors, timers, vacuum suppression, `motion` alarms. |
 | **Secure Door** | once per door | Links two areas (or an area and Outside); updates both on open/close; exterior-door grace period. |
-| **Outside** | once | Exit/arrival logic, camera person sensors, Outside timeout. |
-| **Security Notifier** | once per person | Turns `secure_areas_alert` events into that person's notifications. |
+| **Secure Area Outside** | once | Door and arrival logic for Outside, camera person sensors, outside notifications. |
+| **Secure Area Notifier** | once per person | Turns `secure_areas_alert` events into that person's notifications. |
 
 ## Helpers you create
 
@@ -265,7 +286,9 @@ is off, occupancy is still tracked (for lights, media and so on) and no
   `occupied`, `held`, `checking`) and one `timer`.
 - One `input_boolean` for the security mode (alarms on/off).
 
-An example YAML package that creates these will be included.
+[examples/secure_areas_helpers.yaml](../examples/secure_areas_helpers.yaml)
+is a package that creates them. Outside has helpers like an area, but uses
+the Outside blueprint, never a Secure Area automation.
 
 ## Testing
 

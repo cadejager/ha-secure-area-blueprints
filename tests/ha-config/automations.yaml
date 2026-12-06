@@ -29,6 +29,8 @@
       door_grace: 3
       confirm_delay: 1
       close_settle: 2
+      sensor_clear_delay: 1
+      clear_timeout: {seconds: 20}
       vacuum: vacuum.robot
       vacuum_home: true
       vacuum_cooldown: {seconds: 3}
@@ -50,6 +52,8 @@
       door_grace: 3
       confirm_delay: 1
       close_settle: 2
+      sensor_clear_delay: 1
+      clear_timeout: {seconds: 20}
       vacuum: vacuum.robot
       vacuum_path_doors: [binary_sensor.door_bedroom]
       vacuum_cooldown: {seconds: 3}
@@ -70,6 +74,8 @@
       door_grace: 3
       confirm_delay: 1
       close_settle: 2
+      sensor_clear_delay: 1
+      clear_timeout: {seconds: 20}
 
 - id: test_area_laundry
   alias: Area - Laundry
@@ -87,6 +93,8 @@
       door_grace: 3
       confirm_delay: 1
       close_settle: 2
+      sensor_clear_delay: 1
+      clear_timeout: {seconds: 20}
 
 # --- Doors -----------------------------------------------------------------
 - id: test_door_bedroom
@@ -132,9 +140,7 @@
       side_a: input_select.area_main
       side_b: input_select.area_outside
       exterior: true
-      people: [person.alice, person.bob]
       arrival_grace: {seconds: 5}
-      arrival_lookback: {seconds: 15}
       security_mode: input_boolean.security_mode
 
 - id: test_door_back
@@ -147,6 +153,7 @@
       side_a: input_select.area_laundry
       side_b: input_select.area_outside
       exterior: true
+      # Removed from the blueprint; left here to check old inputs are ignored.
       people: [person.alice, person.bob]
       arrival_grace: {seconds: 5}
       security_mode: input_boolean.security_mode
@@ -163,7 +170,7 @@
       person_sensors: [binary_sensor.porch_person_occupancy, binary_sensor.yard_person_occupancy]
       camera_map:
         binary_sensor.yard_person_occupancy: camera.back
-      arrival_window: {seconds: 10}
+      arrival_window: {seconds: 10}  # removed input, must be ignored
       min_away: {seconds: 3}
       checking_timeout: {seconds: 4}
       safety_timeout: {seconds: 30}
