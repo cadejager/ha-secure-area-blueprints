@@ -1,11 +1,134 @@
 # Secure Area Blueprints
 
 Home Assistant automation blueprints that track which parts of a home are
-occupied, using door and motion sensors, and raise alarms when an unoccupied
-part sees activity.
+occupied, using door contact sensors and motion/presence sensors, and treat
+every unoccupied part as armed: a presence sensor detecting someone in an
+empty area, or a door opening between two empty areas, raises an alarm.
 
-Work in progress: see [docs/design.md](docs/design.md) for the planned
-behavior.
+The same occupancy states can drive lights, media and climate automations.
+
+There is no custom integration to install: just four blueprints and a few
+helpers. See [docs/design.md](docs/design.md) for the full behavior.
+
+## Concepts
+
+- **Secure area:** one or more rooms with no door between them. Doors
+  separate secure areas. **Outside** is a secure area on the far side of
+  every exterior door.
+- **Presence sensor:** detection means someone is in the area. Can mark the
+  area occupied and raise alarms.
+- **Spillover sensor:** can also see outside the area (for example into a
+  hallway). Only keeps an occupied area occupied; never raises alarms.
+- **Area states:**
+  - `vacant`: nobody inside; armed.
+  - `occupied`: someone inside, a door is open; becomes vacant after the
+    vacate timeout with no activity.
+  - `held`: someone was seen after every door closed; stays occupied with no
+    timeout until a door opens (someone asleep out of view).
+  - `checking`: a door just closed; waiting for activity to decide.
+
+## Blueprints
+
+| Blueprint | Use it | Import |
+|---|---|---|
+| **Secure Area** | once per secure area | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fsecure_area.yaml) |
+| **Secure Door** | once per door | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fsecure_door.yaml) |
+| **Secure Areas - Outside** | once | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Foutside.yaml) |
+| **Secure Areas - Notifier** | once per person | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fnotifier.yaml) |
+
+You can also copy the files from `blueprints/automation/secure_areas/` into
+`<config>/blueprints/automation/secure_areas/` and reload automations.
+
+## Setup
+
+1. **Create the helpers.** For each secure area, and for Outside, create:
+   - an **input_select** with the options `vacant`, `occupied`, `held`,
+     `checking`, and
+   - a **timer** (turn on "Restore" so it survives restarts).
+
+   Also create one **input_boolean** for the security mode (alarms on/off).
+   [examples/secure_areas_helpers.yaml](examples/secure_areas_helpers.yaml)
+   is a package that creates them all at once.
+
+2. **Secure Area**, one automation per area. Pick its helpers, its doors, and
+   its presence and spillover sensors, and set its timeouts:
+   - **Vacate timeout:** how long an occupied area with an open door must be
+     quiet before it becomes vacant. Long for bedrooms and rooms with
+     seating, short for rooms with nowhere to sit.
+   - **Checking timeout:** after a door closes, how long to wait for activity.
+     Make it longer than your sensors' clear delay.
+   - **Robot vacuum (optional):** the vacuum entity, whether its dock is in
+     this area, and which doors lie between the dock and this area.
+
+3. **Secure Door**, one automation per door. Pick the two areas' helpers.
+   For an exterior door, turn on **Exterior door**, use the Outside helper as
+   side B, pick the people who live here, and optionally the presence sensors
+   that see the inside of the door (they tell going out from coming in).
+
+4. **Secure Areas - Outside**, once. Pick the Outside helpers, the people
+   who live here, and the camera person sensors (for example Frigate's
+   `binary_sensor.<camera>_person_occupancy`).
+
+5. **Secure Areas - Notifier**, once per person. Pick the person, enter
+   their phone's Companion app notify action (for example
+   `notify.mobile_app_pixel_8`), and set the three notification classes:
+
+   | Class | Default sound | Typical use |
+   |---|---|---|
+   | Alarm while this person is home | `speak` | Wake them up. |
+   | Alarm while this person is away | `normal` | A normal notification. |
+   | Outside activity | `silent` | A quiet snapshot of who is at the door. |
+
+   Sound options: `silent`, `normal` (muted by silent mode), `alarm` (breaks
+   through silent mode), `speak` (alarm, plus the phone reads the message
+   aloud). Alarm notifications have **Sound alarm** (runs the siren actions
+   you configure, for example a buzzer tune) and **Disable alarms** (turns
+   off the security mode) buttons.
+
+6. **Turn on the security mode** helper.
+
+## Tuning tips
+
+- Start with both alarm classes set to `normal` or `silent` for a week or
+  two, then make the home class louder once you trust it.
+- Watch the area helpers' history while you move around. An area that goes
+  `vacant` while someone is in it needs a longer vacate or checking timeout.
+- A sensor zone that can see past the area's doors belongs in **spillover**,
+  not presence.
+- Android remembers a notification channel's sound the first time it is used.
+  To change a class's sound later, either use a new channel name or change
+  the channel in Android's notification settings.
+
+## Using the states in other automations
+
+The area helpers are ordinary entities. For example, turn off a room's
+lights when it becomes vacant:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: input_select.secure_area_main
+    to: vacant
+actions:
+  - action: light.turn_off
+    target:
+      area_id: living_room
+```
+
+## Testing
+
+`tests/` runs the blueprints in a throwaway Home Assistant container (Podman
+or Docker) with fake doors, sensors and people, and checks scenarios such as
+sleeping out of view, leaving through one door and returning through
+another, a guest home alone, and the robot vacuum.
+
+```sh
+tests/start_ha.sh
+python3 tests/run_scenarios.py          # or name specific scenarios
+tests/stop_ha.sh --clean
+```
+
+The runner needs Python 3 with `requests`.
 
 ## License
 

@@ -1,7 +1,7 @@
-# Local scratch files and directories
+# Local scratch files and directories (also holds the test auth token)
 _*
 
-# Local Home Assistant test instance data
-tests/ha-config/.storage/
-tests/ha-config/home-assistant*.log*
-tests/ha-config/*.db*
+# Files the test Home Assistant instance writes into its config folder
+tests/ha-config/*
+!tests/ha-config/configuration.yaml
+!tests/ha-config/automations.yaml
