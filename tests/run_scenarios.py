@@ -193,7 +193,7 @@ def sc_bedroom_held_overnight():
     sensor("bedroom_presence", True); wait(1)
     door("bedroom", False); wait(1)
     expect("bedroom after door closed", area("bedroom"), "checking")
-    sensor("bedroom_presence", False); wait(0.5)
+    sensor("bedroom_presence", False); wait(1.5)  # past the door-close settle time
     sensor("bedroom_presence", True); wait(1)  # seen again after the door closed
     expect("bedroom once seen again", area("bedroom"), "held")
     sensor("bedroom_presence", False)  # now asleep out of view
@@ -280,15 +280,17 @@ def sc_out_back_in_front():
     door("back", True); wait(1)
     expect("outside after exit", area("outside"), "occupied")
     sensor("laundry_presence", False)
-    door("back", False); wait(6)
+    door("back", False); wait(1)
+    sensor("yard_person_occupancy", True); wait(1)  # seen in the yard
+    sensor("yard_person_occupancy", False); wait(5)
     expect("laundry after exit", area("laundry"), "vacant")
     wait(10)  # wandering out of camera view
     expect("outside still occupied", area("outside"), "occupied")
-    door("front", True); wait(1)  # coming in: no inside approach activity
+    door("front", True); wait(1)
     sensor("main_presence", True); wait(1)
     door("front", False)
     wait(7)
-    expect_alerts(log, [])
+    expect_alerts(log, ["outside_activity"])
     expect("main", area("main"), ["occupied", "held"])
     expect("outside after coming in", area("outside"), "vacant")
 
@@ -454,7 +456,7 @@ def sc_speak():
 
 
 def sc_exit_front_roommate_inside():
-    """Roommate in the bedroom, you go out the front door (approach sensor sees you), come back later."""
+    """Roommate in the bedroom, you go out the front door, the porch camera sees you, come back later."""
     reset(home=("alice", "bob"))
     set_area("bedroom", "held")
     set_area("main", "occupied")
@@ -463,12 +465,15 @@ def sc_exit_front_roommate_inside():
     door("front", True); wait(1)
     expect("outside after exit", area("outside"), "occupied")
     sensor("main_near_front", False)
-    door("front", False); wait(6)
+    door("front", False); wait(1)
+    sensor("porch_person_occupancy", True); wait(1)
+    sensor("porch_person_occupancy", False); wait(5)
+    expect("outside after the camera saw you", area("outside"), "occupied")
     expect("main after exit", area("main"), "vacant")
     expect("bedroom", area("bedroom"), "held")
     wait(5)
     door("front", True); wait(1)
-    expect_alerts(log, [])
+    expect_alerts(log, ["outside_activity"])
     expect("main after coming in", area("main"), "occupied")
 
 
@@ -495,6 +500,192 @@ def sc_outside_notification_payload():
     wait(65)
     clears = [n for n in log.notifications() if n["message"] == "clear_notification"]
     expect("cleared", len(clears), 1)
+
+
+def sc_front_door_intruder_seen_inside():
+    """Home empty; the approach sensor sees someone at the glass, then the door opens: door alarm."""
+    reset(home=())
+    log = Log()
+    sensor("main_near_front", True); wait(0.5)
+    door("front", True); wait(2)
+    expect("outside not marked occupied", area("outside"), ["vacant", "checking"])
+    wait(5)
+    expect_alerts(log, ["door"])
+
+
+def sc_guest_let_in():
+    """Someone in the kitchen lets a guest in the front door: no alarm."""
+    reset(home=())
+    set_area("main", "occupied")
+    sensor("main_presence", True)
+    log = Log()
+    door("front", True); wait(1)
+    sensor("main_near_front", True); wait(7)
+    expect_alerts(log, [])
+
+
+def sc_open_door_to_occupied_area():
+    """Bath door left open, bath timed out; walking in from the occupied main area: no alarm."""
+    reset()
+    door("bath", True); wait(1)
+    set_area("main", "occupied"); set_area("bath", "vacant")
+    sensor("main_presence", True); wait(5)
+    log = Log()
+    sensor("bath_presence", True); wait(3)
+    expect_alerts(log, [])
+    expect("bath", area("bath"), "occupied")
+
+
+def sc_open_door_rearms_when_neighbor_empty():
+    """Same open bath door, but main is vacant: motion in the bath alarms."""
+    reset()
+    door("bath", True); wait(1)
+    set_area("main", "vacant"); set_area("bath", "vacant"); wait(5)
+    log = Log()
+    sensor("bath_presence", True); wait(3)
+    expect_alerts(log, ["motion"])
+
+
+def sc_pull_door_shut_from_outside():
+    """Bedroom empty, door open; pulling it shut, the bedroom sensor sees you: no alarm, ends vacant."""
+    reset()
+    set_area("main", "occupied")
+    sensor("main_presence", True)
+    door("bedroom", True); wait(1)
+    set_area("bedroom", "vacant"); wait(5)
+    log = Log()
+    door("bedroom", False); wait(0.3)
+    sensor("bedroom_presence", True); wait(1.5)
+    sensor("bedroom_presence", False); wait(6)
+    expect_alerts(log, [])
+    expect("bedroom", area("bedroom"), "vacant")
+
+
+def sc_checking_ignores_presence_while_door_settles():
+    """Leave the bedroom and shut the door; sensor sees you through it: not held, becomes vacant."""
+    reset()
+    set_area("main", "occupied")
+    sensor("main_presence", True)
+    door("bedroom", True); wait(1)
+    set_area("bedroom", "occupied"); wait(1)
+    door("bedroom", False); wait(0.5)
+    expect("bedroom checking", area("bedroom"), "checking")
+    sensor("bedroom_presence", True); wait(1)
+    expect("not held while settling", area("bedroom"), "checking")
+    sensor("bedroom_presence", False); wait(5)
+    expect("bedroom", area("bedroom"), "vacant")
+
+
+def sc_reload_restarts_lost_timer():
+    """An area left occupied with no running timer (as after a restart) vacates after a reload."""
+    reset()
+    door("bedroom", True); wait(5)
+    set_area("main", "occupied"); wait(0.5)
+    call("timer", "cancel", entity_id="timer.main"); wait(0.5)
+    call("automation", "reload"); wait(2)
+    expect("timer running", state("timer.main"), "active")
+    wait(9)
+    expect("main", area("main"), "vacant")
+
+
+def sc_phone_flap_then_camera():
+    """A phone briefly drops off Wi-Fi, then a camera sees someone: Outside stays vacant."""
+    reset(home=("alice", "bob"))
+    wait(11)  # let reset's own arrivals age out of the arrival window
+    person("alice", "not_home"); wait(1)
+    person("alice", "home"); wait(1)
+    sensor("yard_person_occupancy", True); wait(2)
+    expect("outside", area("outside"), "vacant")
+
+
+def sc_camera_after_arrival():
+    """Someone really away comes home, and a camera sees them a few seconds later: Outside occupied."""
+    reset(home=())
+    person("alice", "home"); wait(3)
+    sensor("yard_person_occupancy", True); wait(1)
+    expect("outside", area("outside"), "occupied")
+
+
+def sc_arrival_well_before_door():
+    """Phone joins Wi-Fi a while before the door opens (past the grace, inside the earlier window): no alarm."""
+    reset(home=())
+    log = Log()
+    person("alice", "home"); wait(8)
+    door("front", True); wait(7)
+    expect_alerts(log, [])
+
+
+def sc_door_back_online_open():
+    """A door sensor comes back from unavailable reporting open: occupancy tracked, no alarm."""
+    reset()
+    log = Log()
+    set_state("binary_sensor.door_laundry", "unavailable"); wait(1)
+    door("laundry", True); wait(2)
+    expect_alerts(log, [])
+    expect("main", area("main"), "occupied")
+    expect("laundry", area("laundry"), "occupied")
+
+
+def sc_presence_back_online():
+    """A presence sensor comes back from unavailable already on: area occupied, no alarm."""
+    reset()
+    log = Log()
+    set_state("binary_sensor.laundry_presence", "unavailable"); wait(1)
+    sensor("laundry_presence", True); wait(3)
+    expect_alerts(log, [])
+    expect("laundry", area("laundry"), "occupied")
+
+
+def sc_vacuum_error_suppresses():
+    """Vacuum in the error state still counts as running."""
+    reset()
+    set_state("vacuum.robot", "error"); wait(1)
+    log = Log()
+    sensor("main_presence", True); wait(3)
+    expect_alerts(log, [])
+
+
+def sc_iphone_notification():
+    """iPhone notifier: speak sends no TTS follow-up; no camera button (snapshot still attached)."""
+    reset()
+    log = Log()
+    sensor("laundry_presence", True); wait(3)
+    notes = log.lines("TESTIOSNOTIFY")
+    expect("alarm notifications (no TTS)", len(notes), 1)
+    expect("critical", notes[0]["data"]["push"]["interruption-level"], "critical")
+    log = Log()
+    sensor("yard_person_occupancy", True); wait(2)
+    note = log.lines("TESTIOSNOTIFY")[0]
+    expect("snapshot attached", note["data"].get("image"), "/api/camera_proxy/camera.back")
+    expect("no camera button", [b["title"] for b in note["data"]["actions"]], [[]])
+
+
+def sc_leave_while_roommate_on_couch():
+    """Roommate on the couch, you go out the front door and the porch camera sees you: both stay occupied."""
+    reset(home=("alice", "bob"))
+    set_area("main", "occupied")
+    sensor("main_presence", True); sensor("main_near_front", True)
+    log = Log()
+    door("front", True); wait(1)
+    door("front", False); wait(1)
+    expect("main checking", area("main"), "checking")
+    expect("outside checking", area("outside"), "checking")
+    sensor("porch_person_occupancy", True); wait(1)
+    sensor("porch_person_occupancy", False); wait(5)
+    expect("main", area("main"), "held")
+    expect("outside", area("outside"), "occupied")
+    expect_alerts(log, ["outside_activity"])
+
+
+def sc_door_open_close_nobody_out():
+    """Someone opens the front door and closes it again without going out: Outside goes back to vacant."""
+    reset()
+    set_area("main", "occupied")
+    sensor("main_presence", True)
+    door("front", True); wait(1)
+    door("front", False); wait(6)
+    expect("outside", area("outside"), "vacant")
+    expect("main", area("main"), "held")
 
 
 SCENARIOS = {name[3:]: fn for name, fn in globals().items() if name.startswith("sc_")}

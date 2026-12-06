@@ -57,4 +57,14 @@ script:
           logger: secure_areas_test
           message: "TESTNOTIFY {{ {'message': message, 'title': title | default(''), 'data': data | default({})} | to_json }}"
 
+  test_notify_ios:
+    alias: Test notify (iPhone)
+    mode: parallel
+    sequence:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: secure_areas_test
+          message: "TESTIOSNOTIFY {{ {'message': message, 'title': title | default(''), 'data': data | default({})} | to_json }}"
+
 automation: !include automations.yaml

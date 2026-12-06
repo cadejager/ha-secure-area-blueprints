@@ -31,6 +31,19 @@ blueprint:
             example `notify.mobile_app_pixel_8`.
           selector:
             text: {}
+        platform:
+          name: Phone type
+          description: >-
+            iPhones cannot read the message aloud (speak behaves like alarm)
+            or open a camera from a button (the snapshot is still attached).
+          default: android
+          selector:
+            select:
+              options:
+                - label: Android
+                  value: android
+                - label: iPhone
+                  value: ios
         security_mode:
           name: Security mode
           description: input_boolean that the "Disable alarms" button turns off.
@@ -170,6 +183,8 @@ triggers:
 variables:
   person: !input person
   notify_action: !input notify_action
+  platform: !input platform
+  android: "{{ platform != 'ios' }}"
   mode_entity: !input security_mode
   dashboard_path: !input dashboard_path
   button_input: !input button_timeout
@@ -212,13 +227,13 @@ variables:
     {% if is_alarm %}
       {% if dashboard_path %}
         {% set buttons = buttons + [{'action': 'URI', 'title': 'Cameras', 'uri': dashboard_path}] %}
-      {% elif camera %}
+      {% elif camera and android %}
         {% set buttons = buttons + [{'action': 'URI', 'title': 'Camera', 'uri': 'entityId:' ~ camera}] %}
       {% endif %}
       {% set buttons = buttons + [{'action': sound_id, 'title': 'Sound alarm'},
                                   {'action': disable_id, 'title': 'Disable alarms'}] %}
     {% else %}
-      {% if camera %}
+      {% if camera and android %}
         {% set buttons = buttons + [{'action': 'URI', 'title': 'Camera', 'uri': 'entityId:' ~ camera}] %}
       {% endif %}
       {% if dashboard_path %}
@@ -257,7 +272,7 @@ actions:
               data: "{{ payload }}"
           - if:
               - condition: template
-                value_template: "{{ cfg.sound == 'speak' }}"
+                value_template: "{{ cfg.sound == 'speak' and android }}"
             then:
               - action: "{{ notify_action }}"
                 data:
