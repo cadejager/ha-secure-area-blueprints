@@ -1,0 +1,439 @@
+blueprint:
+  name: Secure Area
+  author: ha-secure-area-blueprints
+  description: >-
+    Tracks whether one secure area is occupied, using presence and spillover
+    sensors and the doors around it, and raises a `motion` alarm when a
+    presence sensor detects someone in the area while it is vacant.
+
+
+    The area's state is stored in an input_select helper with the options
+    `vacant`, `occupied`, `held` and `checking`. Use one instance of this
+    blueprint per secure area, and one Secure Door instance per door.
+  domain: automation
+  source_url: https://github.com/cadejager/ha-secure-area-blueprints/blob/main/blueprints/automation/secure_areas/secure_area.yaml
+  input:
+    area:
+      name: Area
+      input:
+        area_name:
+          name: Area name
+          description: Name used in notifications, for example "Bedroom".
+          selector:
+            text: {}
+        state_helper:
+          name: State helper
+          description: >-
+            input_select with the options vacant, occupied, held and checking.
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+        timer_helper:
+          name: Timer helper
+          description: A timer helper used only by this area.
+          selector:
+            entity:
+              filter:
+                - domain: timer
+        doors:
+          name: Doors
+          description: >-
+            Every door contact sensor on the edge of this area (on = open).
+            Leave empty for an area with no doors; it will never be `held`.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+    sensors:
+      name: Sensors
+      input:
+        presence_sensors:
+          name: Presence sensors
+          description: >-
+            Sensors (or zones) whose detection means someone is inside this
+            area. They can mark the area occupied and raise alarms.
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+        spillover_sensors:
+          name: Spillover sensors
+          description: >-
+            Sensors (or zones) that can also see outside this area, for
+            example into a hallway. They only keep an already occupied area
+            occupied, and never raise alarms.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+    timing:
+      name: Timing
+      input:
+        vacate_timeout:
+          name: Vacate timeout
+          description: >-
+            How long an occupied area with an open door must see no activity
+            before it becomes vacant. Use long values for bedrooms and rooms
+            with seating.
+          default:
+            minutes: 15
+          selector:
+            duration: {}
+        checking_timeout:
+          name: Checking timeout
+          description: >-
+            After a door closes, how long to wait for activity before deciding
+            the area is vacant. Make it longer than your sensors' clear delay.
+          default:
+            minutes: 2
+          selector:
+            duration: {}
+        door_grace:
+          name: Door grace period
+          description: >-
+            Presence within this many seconds of one of this area's doors
+            opening or closing never raises a motion alarm; the Secure Door
+            automation handles that door instead.
+          default: 15
+          selector:
+            number:
+              min: 0
+              max: 300
+              unit_of_measurement: s
+        confirm_delay:
+          name: Alarm confirmation delay
+          description: >-
+            Wait this long before raising a motion alarm, so a door opening at
+            the same moment can be processed first.
+          default: 2
+          selector:
+            number:
+              min: 0
+              max: 30
+              unit_of_measurement: s
+    alarm:
+      name: Alarm
+      input:
+        security_mode:
+          name: Security mode
+          description: input_boolean that turns alarms on or off.
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        camera:
+          name: Camera (optional)
+          description: Camera whose snapshot is attached to this area's alarms.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: camera
+    vacuum_section:
+      name: Robot vacuum (optional)
+      collapsed: true
+      input:
+        vacuum:
+          name: Vacuum
+          description: >-
+            While this vacuum is running (and for the cooldown after), presence
+            in this area is ignored if the vacuum could have reached it.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: vacuum
+        vacuum_home:
+          name: Vacuum's dock is in this area
+          default: false
+          selector:
+            boolean: {}
+        vacuum_path_doors:
+          name: Doors between the dock and this area
+          description: >-
+            The vacuum can reach this area if every one of these doors was
+            open at some point during the run. Leave empty if the vacuum can
+            never reach this area (and its dock is elsewhere).
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+        vacuum_cooldown:
+          name: Cooldown after the vacuum stops
+          default:
+            minutes: 2
+          selector:
+            duration: {}
+
+mode: queued
+max: 25
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input presence_sensors
+    from: "off"
+    to: "on"
+    id: presence_on
+  - trigger: state
+    entity_id: !input spillover_sensors
+    from: "off"
+    to: "on"
+    id: spillover_on
+  - trigger: state
+    entity_id: !input presence_sensors
+    from: "on"
+    to: "off"
+    id: sensor_off
+  - trigger: state
+    entity_id: !input spillover_sensors
+    from: "on"
+    to: "off"
+    id: sensor_off
+  - trigger: state
+    entity_id: !input state_helper
+    id: state_changed
+  - trigger: event
+    event_type: timer.finished
+    event_data:
+      entity_id: !input timer_helper
+    id: timer_finished
+
+variables:
+  area_name: !input area_name
+  state_entity: !input state_helper
+  timer_entity: !input timer_helper
+  presence: !input presence_sensors
+  spillover: !input spillover_sensors
+  doors: !input doors
+  mode_entity: !input security_mode
+  camera: !input camera
+  vacuum: !input vacuum
+  vacuum_home: !input vacuum_home
+  vacuum_path: !input vacuum_path_doors
+  door_grace: !input door_grace
+  confirm_delay: !input confirm_delay
+  vacate_input: !input vacate_timeout
+  checking_input: !input checking_timeout
+  cooldown_input: !input vacuum_cooldown
+  vacate_s: >-
+    {% set d = vacate_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  checking_s: >-
+    {% set d = checking_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  cooldown_s: >-
+    {% set d = cooldown_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  area_slug: "{{ area_name | slugify }}"
+  current: "{{ states(state_entity) }}"
+  all_doors_closed: >-
+    {{ doors | count > 0 and doors | select('is_state', 'on') | list | count == 0 }}
+  any_presence: "{{ presence | select('is_state', 'on') | list | count > 0 }}"
+  any_activity: >-
+    {{ (presence + spillover) | select('is_state', 'on') | list | count > 0 }}
+  occupied_state: "{{ 'held' if all_doors_closed else 'occupied' }}"
+  vacuum_suppressed: >-
+    {% if not vacuum or states[vacuum] is none %}{{ false }}
+    {% else %}
+      {% set v = states[vacuum] %}
+      {% set active = v.state in ['cleaning', 'returning', 'paused'] %}
+      {% set recent = (now() - v.last_changed).total_seconds() < cooldown_s | float %}
+      {% if not (active or recent) %}{{ false }}
+      {% elif vacuum_home %}{{ true }}
+      {% elif vacuum_path | count == 0 %}{{ false }}
+      {% else %}
+        {% set ns = namespace(ok=true) %}
+        {% for d in vacuum_path %}
+          {% set s = states[d] %}
+          {% if s is none or not (s.state == 'on' or s.last_changed > v.last_changed) %}
+            {% set ns.ok = false %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.ok }}
+      {% endif %}
+    {% endif %}
+
+actions:
+  - choose:
+      # A presence sensor detected someone.
+      - conditions: "{{ trigger.id == 'presence_on' }}"
+        sequence:
+          - choose:
+              - conditions: "{{ current == 'vacant' }}"
+                sequence:
+                  - condition: template
+                    value_template: "{{ not vacuum_suppressed }}"
+                  - delay:
+                      seconds: "{{ confirm_delay | int }}"
+                  # A door may have opened from an occupied side meanwhile.
+                  - condition: template
+                    value_template: "{{ is_state(state_entity, 'vacant') }}"
+                  - variables:
+                      recent_door: >-
+                        {{ doors | count > 0 and expand(doors)
+                           | selectattr('last_changed', '>', now() - timedelta(seconds=door_grace | float + confirm_delay | float))
+                           | list | count > 0 }}
+                      closed_now: >-
+                        {{ doors | count > 0 and doors | select('is_state', 'on') | list | count == 0 }}
+                  - if:
+                      - condition: template
+                        value_template: "{{ is_state(mode_entity, 'on') and not recent_door }}"
+                    then:
+                      - event: secure_areas_alert
+                        event_data:
+                          kind: motion
+                          area: "{{ area_name }}"
+                          entity_id: "{{ trigger.entity_id }}"
+                          camera: "{{ camera }}"
+                          tag: "secure_areas_{{ area_slug }}"
+                          message: >-
+                            Motion in {{ area_name }} while it was empty
+                            ({{ state_attr(trigger.entity_id, 'friendly_name') or trigger.entity_id }}).
+                  - action: input_select.select_option
+                    target:
+                      entity_id: "{{ state_entity }}"
+                    data:
+                      option: "{{ 'held' if closed_now else 'occupied' }}"
+              - conditions: "{{ current == 'checking' }}"
+                sequence:
+                  - condition: template
+                    value_template: "{{ not vacuum_suppressed }}"
+                  - action: input_select.select_option
+                    target:
+                      entity_id: "{{ state_entity }}"
+                    data:
+                      option: "{{ occupied_state }}"
+              - conditions: "{{ current == 'occupied' }}"
+                sequence:
+                  - if:
+                      - condition: template
+                        value_template: "{{ all_doors_closed and not vacuum_suppressed }}"
+                    then:
+                      - action: input_select.select_option
+                        target:
+                          entity_id: "{{ state_entity }}"
+                        data:
+                          option: held
+                    else:
+                      - action: timer.start
+                        target:
+                          entity_id: "{{ timer_entity }}"
+                        data:
+                          duration: "{{ vacate_s }}"
+
+      # A spillover sensor detected something: only extends occupancy.
+      - conditions: "{{ trigger.id == 'spillover_on' }}"
+        sequence:
+          - choose:
+              - conditions: "{{ current == 'occupied' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ vacate_s }}"
+              - conditions: "{{ current == 'checking' and not vacuum_suppressed }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ checking_s }}"
+
+      # All sensors went quiet: start counting down from now.
+      - conditions: "{{ trigger.id == 'sensor_off' }}"
+        sequence:
+          - condition: template
+            value_template: "{{ current == 'occupied' and not any_activity }}"
+          - action: timer.start
+            target:
+              entity_id: "{{ timer_entity }}"
+            data:
+              duration: "{{ vacate_s }}"
+
+      # The state changed (here or from a Secure Door): manage the timer.
+      - conditions: "{{ trigger.id == 'state_changed' }}"
+        sequence:
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is not none and trigger.to_state is not none
+                 and trigger.from_state.state != trigger.to_state.state }}
+          - choose:
+              - conditions: "{{ trigger.to_state.state == 'occupied' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ vacate_s }}"
+              - conditions: "{{ trigger.to_state.state == 'checking' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ checking_s }}"
+            default:
+              - action: timer.cancel
+                target:
+                  entity_id: "{{ timer_entity }}"
+
+      # The timer ran out: decide.
+      - conditions: "{{ trigger.id == 'timer_finished' }}"
+        sequence:
+          - choose:
+              - conditions: "{{ current == 'occupied' }}"
+                sequence:
+                  - if:
+                      - condition: template
+                        value_template: "{{ any_activity }}"
+                    then:
+                      - action: timer.start
+                        target:
+                          entity_id: "{{ timer_entity }}"
+                        data:
+                          duration: "{{ vacate_s }}"
+                    else:
+                      - action: input_select.select_option
+                        target:
+                          entity_id: "{{ state_entity }}"
+                        data:
+                          option: vacant
+              - conditions: "{{ current == 'checking' }}"
+                sequence:
+                  - choose:
+                      - conditions: "{{ any_presence and not vacuum_suppressed }}"
+                        sequence:
+                          - action: input_select.select_option
+                            target:
+                              entity_id: "{{ state_entity }}"
+                            data:
+                              option: "{{ occupied_state }}"
+                      - conditions: "{{ any_activity and not vacuum_suppressed }}"
+                        sequence:
+                          - action: timer.start
+                            target:
+                              entity_id: "{{ timer_entity }}"
+                            data:
+                              duration: "{{ checking_s }}"
+                    default:
+                      - action: input_select.select_option
+                        target:
+                          entity_id: "{{ state_entity }}"
+                        data:
+                          option: vacant

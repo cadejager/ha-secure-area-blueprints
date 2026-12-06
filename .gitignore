@@ -1,0 +1,7 @@
+# Local scratch files and directories (also holds the test auth token)
+_*
+
+# Files the test Home Assistant instance writes into its config folder
+tests/ha-config/*
+!tests/ha-config/configuration.yaml
+!tests/ha-config/automations.yaml

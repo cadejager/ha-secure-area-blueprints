@@ -1,0 +1,60 @@
+# Minimal Home Assistant config for testing the blueprints.
+# Doors, sensors, people and the vacuum are fake entities whose states the
+# test runner sets through the REST API.
+homeassistant:
+  name: Blueprint test
+  time_zone: UTC
+  unit_system: metric
+  country: US
+  latitude: 0
+  longitude: 0
+  elevation: 0
+
+http:
+api:
+onboarding:
+config:
+system_log:
+logger:
+  default: warning
+
+input_boolean:
+  security_mode:
+    name: Security mode
+
+input_select:
+  area_main:
+    name: Main
+    options: &states [vacant, occupied, held, checking]
+  area_bedroom:
+    name: Bedroom
+    options: *states
+  area_bath:
+    name: Bath
+    options: *states
+  area_laundry:
+    name: Laundry
+    options: *states
+  area_outside:
+    name: Outside
+    options: *states
+
+timer:
+  main:
+  bedroom:
+  bath:
+  laundry:
+  outside:
+
+script:
+  test_notify:
+    alias: Test notify
+    mode: parallel
+    sequence:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: secure_areas_test
+          message: "TESTNOTIFY {{ {'message': message, 'title': title | default(''), 'data': data | default({})} | to_json }}"
+
+automation: !include automations.yaml

@@ -1,0 +1,62 @@
+# Example Home Assistant package that creates the helpers the Secure Areas
+# blueprints need. Copy it to <config>/packages/secure_areas_helpers.yaml,
+# rename the areas to match your home, and enable packages in
+# configuration.yaml:
+#
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Then restart Home Assistant. You can also create the same helpers in the UI
+# (Settings > Devices & services > Helpers) instead of using this file.
+
+input_boolean:
+  secure_areas_alarms:
+    name: Security alarms
+    icon: mdi:shield-home
+
+input_select:
+  # One per secure area, plus Outside. All use the same four options.
+  secure_area_main:
+    name: Main area
+    icon: mdi:sofa
+    options: &secure_area_states
+      - vacant
+      - occupied
+      - held
+      - checking
+  secure_area_bedroom_1:
+    name: Bedroom 1
+    icon: mdi:bed
+    options: *secure_area_states
+  secure_area_bedroom_2:
+    name: Bedroom 2
+    icon: mdi:bed
+    options: *secure_area_states
+  secure_area_bathroom:
+    name: Bathroom
+    icon: mdi:shower
+    options: *secure_area_states
+  secure_area_laundry:
+    name: Laundry
+    icon: mdi:washing-machine
+    options: *secure_area_states
+  secure_area_outside:
+    name: Outside
+    icon: mdi:tree
+    options: *secure_area_states
+
+timer:
+  # One per secure area, plus Outside. restore keeps them running across
+  # Home Assistant restarts.
+  secure_area_main:
+    restore: true
+  secure_area_bedroom_1:
+    restore: true
+  secure_area_bedroom_2:
+    restore: true
+  secure_area_bathroom:
+    restore: true
+  secure_area_laundry:
+    restore: true
+  secure_area_outside:
+    restore: true
