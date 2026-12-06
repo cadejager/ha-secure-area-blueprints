@@ -1,7 +1,7 @@
 # Secure Area Blueprints: Design
 
-Status: **draft for review.** No blueprints exist yet. This document describes
-what they will do so the behavior can be agreed on before any YAML is written.
+This document describes how the blueprints in
+`blueprints/automation/secure_areas/` behave.
 
 ## Goal
 
@@ -84,9 +84,19 @@ run a timer.
 - If **both** sides are `vacant`:
   - **Interior door:** `door` alarm immediately.
   - **Exterior door:** wait a grace period (default 30 s) for an **arrival**
-    (the number of `person` entities at home increases). If none arrives,
+    (the number of `person` entities at home increases). An arrival up to the
+    grace period *before* the door opened also counts. If none arrives,
     raise an alarm. If Outside is `occupied`, an exterior door never raises
     an alarm.
+
+For an exterior door, the direction matters for Outside:
+
+- **Going out** when the door's optional *inside approach sensors* (presence
+  sensors that see the inside of the door) were active in the last few
+  seconds. Without them, going out is assumed when the inside is occupied and
+  Outside is vacant. Outside becomes `occupied`.
+- **Coming in** otherwise. The inside becomes `occupied`, and an occupied
+  Outside becomes `checking` (someone else may still be out there).
 
 ### A door closes
 
@@ -166,7 +176,7 @@ Each class has the same settings:
 |---|---|
 | **Sound** | `silent`: no sound or vibration. `normal`: the phone's normal notification sound, so silent mode and Do Not Disturb mute it. `alarm`: plays on the alarm audio stream and breaks through silent mode and Do Not Disturb. `speak`: like `alarm`, and the phone also reads the message aloud at full volume (Android TTS on `alarm_stream_max`). |
 | **Swipe to dismiss** | Whether the notification can be swiped away, or stays (Android `persistent`) until it is cleared by auto-dismiss or tapped. |
-| **Auto-dismiss** | Clear the notification this many minutes after its cause ends (the camera stops seeing a person, the area becomes occupied by a known person, and so on), or `0` to keep it until dismissed. |
+| **Auto-dismiss** | Clear the notification after this many minutes, or `0` to keep it until dismissed. For outside activity the time counts from when the camera stops seeing the person (a new detection restarts it); for alarms it counts from when the alarm was sent. |
 
 Every notification also:
 
@@ -227,13 +237,24 @@ An example YAML package that creates these will be included.
 
 ## Testing
 
-Blueprints are tested in a throwaway Home Assistant instance in Docker, with
-`input_boolean` helpers standing in for doors, sensors and people, and scripted
-scenarios, for example:
+`tests/` starts a throwaway Home Assistant container (Podman or Docker) with
+the blueprints mounted, fake doors, sensors, people and vacuum whose states
+are set through the REST API, and short timeouts. `tests/run_scenarios.py`
+then plays through scenarios and checks the area states and the alerts and
+notifications that were sent, including:
 
-- Leaving through one exterior door, staying outside, returning through another.
-- Sleeping out of sensor view with the door closed.
-- A guest at home while every resident is away.
+- Sleeping out of sensor view with the door closed, and walking out in the
+  morning.
+- Walking out of a room and pulling the door shut behind you.
 - Presence in a closed, vacant room while the rest of the home is occupied.
-- The vacuum running with some doors open and some closed.
+- A spillover sensor seeing hallway activity.
+- An interior door opening between two vacant areas.
+- Leaving through one exterior door, staying outside, returning through
+  another.
+- Coming home with and without a phone arriving in time, and a phone
+  arriving just before the door opens.
+- A guest at home while every resident is away.
 - A phone dropping off and rejoining Wi-Fi while its owner is inside.
+- The vacuum running with some doors open and some closed, and its
+  cooldown.
+- Notification classes, buttons, speech and auto-dismiss.

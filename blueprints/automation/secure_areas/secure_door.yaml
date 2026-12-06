@@ -1,0 +1,298 @@
+blueprint:
+  name: Secure Door
+  author: ha-secure-area-blueprints
+  description: >-
+    Links the two secure areas on either side of one door. When the door
+    opens, an occupied side makes the other side occupied; if both sides are
+    vacant, a `door` alarm is raised (for an exterior door, only if nobody
+    arrives home within the grace period). When the door closes, both sides
+    switch to `checking` so each Secure Area can decide whether it is still
+    occupied.
+
+
+    For an exterior door, use the Outside state helper as the second side and
+    turn on "Exterior door".
+  domain: automation
+  source_url: https://github.com/cadejager/ha-secure-area-blueprints/blob/main/blueprints/automation/secure_areas/secure_door.yaml
+  input:
+    door_section:
+      name: Door
+      input:
+        door:
+          name: Door sensor
+          description: Contact sensor for this door (on = open).
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+        door_name:
+          name: Door name
+          description: Name used in notifications, for example "Front door".
+          selector:
+            text: {}
+        side_a:
+          name: Side A state helper
+          description: State helper of the secure area on one side (the inside, for an exterior door).
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+        side_b:
+          name: Side B state helper
+          description: State helper of the secure area on the other side (the Outside helper, for an exterior door).
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+    exterior_section:
+      name: Exterior door
+      input:
+        exterior:
+          name: Exterior door
+          description: Side B is Outside.
+          default: false
+          selector:
+            boolean: {}
+        people:
+          name: People
+          description: >-
+            Exterior doors only: people whose arrival home within the grace
+            period means a door opening into an empty home is not an alarm.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: person
+        arrival_grace:
+          name: Arrival grace period
+          description: >-
+            Exterior doors only: how long to wait for someone to arrive home
+            after the door opens into an empty home, and how recent an arrival
+            just before the door opened still counts.
+          default:
+            seconds: 30
+          selector:
+            duration: {}
+        inside_sensors:
+          name: Inside approach sensors (optional)
+          description: >-
+            Exterior doors only: presence sensors that see the inside of this
+            door. Activity on them just before the door opens means someone is
+            going out; none means someone is coming in. Without them, the
+            direction is guessed from the two sides' states.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+        approach_window:
+          name: Approach window
+          description: How recent inside-sensor activity must be to count as going out.
+          default: 15
+          selector:
+            number:
+              min: 1
+              max: 120
+              unit_of_measurement: s
+    alarm_section:
+      name: Alarm
+      input:
+        security_mode:
+          name: Security mode
+          description: input_boolean that turns alarms on or off.
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        camera:
+          name: Camera (optional)
+          description: Camera whose snapshot is attached to this door's alarms.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: camera
+
+mode: parallel
+max: 10
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input door
+    from: "off"
+    to: "on"
+    id: opened
+  - trigger: state
+    entity_id: !input door
+    from: "on"
+    to: "off"
+    id: closed
+
+variables:
+  door_entity: !input door
+  door_name: !input door_name
+  side_a: !input side_a
+  side_b: !input side_b
+  exterior: !input exterior
+  people: !input people
+  grace_input: !input arrival_grace
+  inside_sensors: !input inside_sensors
+  approach_window: !input approach_window
+  mode_entity: !input security_mode
+  camera: !input camera
+  grace_s: >-
+    {% set d = grace_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  a: "{{ states(side_a) }}"
+  b: "{{ states(side_b) }}"
+  present_states: ['occupied', 'held', 'checking']
+  a_present: "{{ a in present_states }}"
+  b_present: "{{ b in present_states }}"
+  door_slug: "{{ door_name | slugify }}"
+  people_home: "{{ people | select('is_state', 'home') | list | count }}"
+  recent_arrival: >-
+    {{ people | count > 0 and expand(people)
+       | selectattr('state', 'eq', 'home')
+       | selectattr('last_changed', '>', now() - timedelta(seconds=grace_s | float))
+       | list | count > 0 }}
+  going_out: >-
+    {% if inside_sensors | count > 0 %}
+      {{ inside_sensors | select('is_state', 'on') | list | count > 0
+         or expand(inside_sensors)
+            | selectattr('last_changed', '>', now() - timedelta(seconds=approach_window | float))
+            | list | count > 0 }}
+    {% else %}
+      {{ a_present and not b_present }}
+    {% endif %}
+
+actions:
+  - choose:
+      # ---------------------------------------------------------------
+      # Interior door opened.
+      - conditions: "{{ trigger.id == 'opened' and not exterior }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ a in ['vacant', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_a }}"
+                data:
+                  option: occupied
+          - if:
+              - condition: template
+                value_template: "{{ b in ['vacant', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_b }}"
+                data:
+                  option: occupied
+          - if:
+              - condition: template
+                value_template: "{{ not a_present and not b_present and is_state(mode_entity, 'on') }}"
+            then:
+              - event: secure_areas_alert
+                event_data:
+                  kind: door
+                  area: "{{ door_name }}"
+                  entity_id: "{{ door_entity }}"
+                  camera: "{{ camera }}"
+                  tag: "secure_areas_{{ door_slug }}"
+                  message: "{{ door_name }} opened while both sides were empty."
+
+      # ---------------------------------------------------------------
+      # Exterior door opened, someone going out.
+      - conditions: "{{ trigger.id == 'opened' and exterior and going_out }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ a in ['vacant', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_a }}"
+                data:
+                  option: occupied
+          - action: input_select.select_option
+            target:
+              entity_id: "{{ side_b }}"
+            data:
+              option: occupied
+
+      # ---------------------------------------------------------------
+      # Exterior door opened, someone coming in.
+      - conditions: "{{ trigger.id == 'opened' and exterior }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ a in ['vacant', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_a }}"
+                data:
+                  option: occupied
+          # Whoever was outside may have come in: let Outside re-check.
+          - if:
+              - condition: template
+                value_template: "{{ b in ['occupied', 'held'] or (not a_present and not b_present) }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_b }}"
+                data:
+                  option: checking
+          # Into an empty home from an empty outside: wait for an arrival.
+          - if:
+              - condition: template
+                value_template: "{{ not a_present and not b_present and not recent_arrival }}"
+            then:
+              - wait_template: >-
+                  {{ people | select('is_state', 'home') | list | count > people_home | int }}
+                timeout:
+                  seconds: "{{ grace_s }}"
+                continue_on_timeout: true
+              - if:
+                  - condition: template
+                    value_template: "{{ not wait.completed and is_state(mode_entity, 'on') }}"
+                then:
+                  - event: secure_areas_alert
+                    event_data:
+                      kind: door
+                      area: "{{ door_name }}"
+                      entity_id: "{{ door_entity }}"
+                      camera: "{{ camera }}"
+                      tag: "secure_areas_{{ door_slug }}"
+                      message: >-
+                        {{ door_name }} opened into an empty home and nobody
+                        arrived within {{ grace_s }} seconds.
+
+      # ---------------------------------------------------------------
+      # Door closed: both sides re-check (Outside manages itself).
+      - conditions: "{{ trigger.id == 'closed' }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ a in ['occupied', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_a }}"
+                data:
+                  option: checking
+          - if:
+              - condition: template
+                value_template: "{{ not exterior and b in ['occupied', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_b }}"
+                data:
+                  option: checking

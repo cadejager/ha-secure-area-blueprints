@@ -1,0 +1,183 @@
+# --- Alerts are logged so the test runner can see them --------------------
+- id: test_log_alerts
+  alias: Test - log alerts
+  mode: parallel
+  triggers:
+    - trigger: event
+      event_type: secure_areas_alert
+  actions:
+    - action: system_log.write
+      data:
+        level: warning
+        logger: secure_areas_test
+        message: "TESTALERT {{ trigger.event.data | to_json }}"
+
+# --- Areas -----------------------------------------------------------------
+- id: test_area_main
+  alias: Area - Main
+  use_blueprint:
+    path: secure_areas/secure_area.yaml
+    input:
+      area_name: Main
+      state_helper: input_select.area_main
+      timer_helper: timer.main
+      doors: [binary_sensor.door_front, binary_sensor.door_bedroom, binary_sensor.door_bath, binary_sensor.door_laundry]
+      presence_sensors: [binary_sensor.main_presence, binary_sensor.main_near_front]
+      security_mode: input_boolean.security_mode
+      vacate_timeout: {seconds: 8}
+      checking_timeout: {seconds: 4}
+      door_grace: 3
+      confirm_delay: 1
+      vacuum: vacuum.robot
+      vacuum_home: true
+      vacuum_cooldown: {seconds: 3}
+
+- id: test_area_bedroom
+  alias: Area - Bedroom
+  use_blueprint:
+    path: secure_areas/secure_area.yaml
+    input:
+      area_name: Bedroom
+      state_helper: input_select.area_bedroom
+      timer_helper: timer.bedroom
+      doors: [binary_sensor.door_bedroom]
+      presence_sensors: [binary_sensor.bedroom_presence]
+      spillover_sensors: [binary_sensor.bedroom_spillover]
+      security_mode: input_boolean.security_mode
+      vacate_timeout: {seconds: 8}
+      checking_timeout: {seconds: 4}
+      door_grace: 3
+      confirm_delay: 1
+      vacuum: vacuum.robot
+      vacuum_path_doors: [binary_sensor.door_bedroom]
+      vacuum_cooldown: {seconds: 3}
+
+- id: test_area_bath
+  alias: Area - Bath
+  use_blueprint:
+    path: secure_areas/secure_area.yaml
+    input:
+      area_name: Bath
+      state_helper: input_select.area_bath
+      timer_helper: timer.bath
+      doors: [binary_sensor.door_bath]
+      presence_sensors: [binary_sensor.bath_presence]
+      security_mode: input_boolean.security_mode
+      vacate_timeout: {seconds: 8}
+      checking_timeout: {seconds: 4}
+      door_grace: 3
+      confirm_delay: 1
+
+- id: test_area_laundry
+  alias: Area - Laundry
+  use_blueprint:
+    path: secure_areas/secure_area.yaml
+    input:
+      area_name: Laundry
+      state_helper: input_select.area_laundry
+      timer_helper: timer.laundry
+      doors: [binary_sensor.door_laundry, binary_sensor.door_back]
+      presence_sensors: [binary_sensor.laundry_presence]
+      security_mode: input_boolean.security_mode
+      vacate_timeout: {seconds: 8}
+      checking_timeout: {seconds: 4}
+      door_grace: 3
+      confirm_delay: 1
+
+# --- Doors -----------------------------------------------------------------
+- id: test_door_bedroom
+  alias: Door - Bedroom
+  use_blueprint:
+    path: secure_areas/secure_door.yaml
+    input:
+      door: binary_sensor.door_bedroom
+      door_name: Bedroom door
+      side_a: input_select.area_main
+      side_b: input_select.area_bedroom
+      security_mode: input_boolean.security_mode
+
+- id: test_door_bath
+  alias: Door - Bath
+  use_blueprint:
+    path: secure_areas/secure_door.yaml
+    input:
+      door: binary_sensor.door_bath
+      door_name: Bath door
+      side_a: input_select.area_main
+      side_b: input_select.area_bath
+      security_mode: input_boolean.security_mode
+
+- id: test_door_laundry
+  alias: Door - Laundry
+  use_blueprint:
+    path: secure_areas/secure_door.yaml
+    input:
+      door: binary_sensor.door_laundry
+      door_name: Laundry door
+      side_a: input_select.area_main
+      side_b: input_select.area_laundry
+      security_mode: input_boolean.security_mode
+
+- id: test_door_front
+  alias: Door - Front
+  use_blueprint:
+    path: secure_areas/secure_door.yaml
+    input:
+      door: binary_sensor.door_front
+      door_name: Front door
+      side_a: input_select.area_main
+      side_b: input_select.area_outside
+      exterior: true
+      people: [person.alice, person.bob]
+      arrival_grace: {seconds: 5}
+      inside_sensors: [binary_sensor.main_near_front]
+      approach_window: 4
+      security_mode: input_boolean.security_mode
+
+- id: test_door_back
+  alias: Door - Back
+  use_blueprint:
+    path: secure_areas/secure_door.yaml
+    input:
+      door: binary_sensor.door_back
+      door_name: Back door
+      side_a: input_select.area_laundry
+      side_b: input_select.area_outside
+      exterior: true
+      people: [person.alice, person.bob]
+      arrival_grace: {seconds: 5}
+      security_mode: input_boolean.security_mode
+
+# --- Outside and notifier ---------------------------------------------------
+- id: test_outside
+  alias: Outside
+  use_blueprint:
+    path: secure_areas/outside.yaml
+    input:
+      state_helper: input_select.area_outside
+      timer_helper: timer.outside
+      people: [person.alice, person.bob]
+      person_sensors: [binary_sensor.porch_person_occupancy, binary_sensor.yard_person_occupancy]
+      camera_map:
+        binary_sensor.yard_person_occupancy: camera.back
+      arrival_window: {seconds: 10}
+      checking_timeout: {seconds: 4}
+      safety_timeout: {seconds: 30}
+
+- id: test_notifier_alice
+  alias: Notifier - Alice
+  use_blueprint:
+    path: secure_areas/notifier.yaml
+    input:
+      person: person.alice
+      notify_action: script.test_notify
+      security_mode: input_boolean.security_mode
+      home_dismiss: 0
+      outside_dismiss: 1
+      siren_actions:
+        - action: system_log.write
+          data:
+            level: warning
+            logger: secure_areas_test
+            message: "TESTSIREN"
+      button_timeout: {seconds: 20}

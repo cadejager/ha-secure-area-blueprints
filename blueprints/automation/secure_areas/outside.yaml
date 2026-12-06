@@ -1,0 +1,306 @@
+blueprint:
+  name: Secure Areas - Outside
+  author: ha-secure-area-blueprints
+  description: >-
+    Tracks whether someone who belongs here is outside the home, so an
+    exterior door opening while they come back in is not an alarm. Also
+    raises `outside_activity` notifications when a camera detects a person.
+
+
+    Outside becomes occupied when someone goes out through an exterior door
+    (set by Secure Door), or when a person arrives home and a camera sees a
+    person around the same time. It becomes vacant when someone leaves home,
+    when nobody is seen for the checking timeout after someone comes in, or
+    after the safety timeout. A camera detection alone never marks Outside
+    occupied.
+  domain: automation
+  source_url: https://github.com/cadejager/ha-secure-area-blueprints/blob/main/blueprints/automation/secure_areas/outside.yaml
+  input:
+    helpers:
+      name: Helpers
+      input:
+        state_helper:
+          name: Outside state helper
+          description: input_select with the options vacant, occupied, held and checking.
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+        timer_helper:
+          name: Outside timer helper
+          selector:
+            entity:
+              filter:
+                - domain: timer
+        people:
+          name: People
+          description: People who live here. Arrivals and departures update Outside.
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: person
+    cameras:
+      name: Cameras
+      input:
+        person_sensors:
+          name: Camera person sensors
+          description: >-
+            Binary sensors that turn on when a camera sees a person, for
+            example Frigate's `binary_sensor.<camera>_person_occupancy`.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+        camera_map:
+          name: Camera for each sensor (optional)
+          description: >-
+            Which camera's snapshot to attach for each person sensor, as
+            `binary_sensor.x: camera.y` lines. Without an entry, a sensor named
+            `binary_sensor.<name>_person_occupancy` uses `camera.<name>`.
+          default: {}
+          selector:
+            object: {}
+        notify_activity:
+          name: Send outside activity notifications
+          default: true
+          selector:
+            boolean: {}
+    timing:
+      name: Timing
+      input:
+        arrival_window:
+          name: Arrival window
+          description: >-
+            A person arriving home and a camera seeing a person within this
+            time of each other marks Outside occupied.
+          default:
+            minutes: 5
+          selector:
+            duration: {}
+        checking_timeout:
+          name: Checking timeout
+          description: >-
+            After someone comes in, Outside becomes vacant unless a camera
+            sees a person within this time.
+          default:
+            minutes: 3
+          selector:
+            duration: {}
+        safety_timeout:
+          name: Safety timeout
+          description: >-
+            Outside becomes vacant after this long with no camera detections,
+            even if nobody came in.
+          default:
+            hours: 2
+          selector:
+            duration: {}
+
+mode: parallel
+max: 20
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input person_sensors
+    from: "off"
+    to: "on"
+    id: camera_on
+  - trigger: state
+    entity_id: !input person_sensors
+    from: "on"
+    to: "off"
+    id: camera_off
+  - trigger: state
+    entity_id: !input people
+    to: home
+    id: arrived
+  - trigger: state
+    entity_id: !input people
+    from: home
+    id: departed
+  - trigger: state
+    entity_id: !input state_helper
+    id: state_changed
+  - trigger: event
+    event_type: timer.finished
+    event_data:
+      entity_id: !input timer_helper
+    id: timer_finished
+
+variables:
+  state_entity: !input state_helper
+  timer_entity: !input timer_helper
+  people: !input people
+  sensors: !input person_sensors
+  camera_map: !input camera_map
+  notify_activity: !input notify_activity
+  arrival_input: !input arrival_window
+  checking_input: !input checking_timeout
+  safety_input: !input safety_timeout
+  arrival_s: >-
+    {% set d = arrival_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  checking_s: >-
+    {% set d = checking_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  safety_s: >-
+    {% set d = safety_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  current: "{{ states(state_entity) }}"
+  any_camera: "{{ sensors | select('is_state', 'on') | list | count > 0 }}"
+  camera_recent: >-
+    {{ any_camera or (sensors | count > 0 and expand(sensors)
+       | selectattr('last_changed', '>', now() - timedelta(seconds=arrival_s | float))
+       | list | count > 0) }}
+  arrival_recent: >-
+    {{ people | count > 0 and expand(people)
+       | selectattr('state', 'eq', 'home')
+       | selectattr('last_changed', '>', now() - timedelta(seconds=arrival_s | float))
+       | list | count > 0 }}
+
+actions:
+  - choose:
+      # A camera sees a person.
+      - conditions: "{{ trigger.id == 'camera_on' }}"
+        sequence:
+          - variables:
+              sensor: "{{ trigger.entity_id }}"
+              camera: >-
+                {% set mapped = camera_map.get(sensor) if camera_map is mapping else none %}
+                {% if mapped %}{{ mapped }}
+                {% else %}
+                  {% set guess = 'camera.' ~ sensor.split('.')[1] | regex_replace('_person_occupancy$', '') %}
+                  {{ guess if states[guess] is not none else '' }}
+                {% endif %}
+              place: >-
+                {% if camera and state_attr(camera, 'friendly_name') %}{{ state_attr(camera, 'friendly_name') }}
+                {% else %}{{ (state_attr(sensor, 'friendly_name') or sensor) | regex_replace('(?i) ?person occupancy$', '') }}{% endif %}
+          - if:
+              - condition: template
+                value_template: "{{ notify_activity }}"
+            then:
+              - event: secure_areas_alert
+                event_data:
+                  kind: outside_activity
+                  area: Outside
+                  entity_id: "{{ sensor }}"
+                  camera: "{{ camera }}"
+                  tag: "secure_areas_outside_{{ sensor.split('.')[1] }}"
+                  message: "Person detected: {{ place }}"
+          - choose:
+              - conditions: "{{ current == 'occupied' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ safety_s }}"
+              - conditions: "{{ current == 'checking' or (current == 'vacant' and arrival_recent) }}"
+                sequence:
+                  - action: input_select.select_option
+                    target:
+                      entity_id: "{{ state_entity }}"
+                    data:
+                      option: occupied
+
+      # A camera stops seeing a person: lets notifiers auto-dismiss.
+      - conditions: "{{ trigger.id == 'camera_off' }}"
+        sequence:
+          - event: secure_areas_clear
+            event_data:
+              kind: outside_activity
+              entity_id: "{{ trigger.entity_id }}"
+              tag: "secure_areas_outside_{{ trigger.entity_id.split('.')[1] }}"
+
+      # Someone arrived home and a camera saw a person around then.
+      - conditions: "{{ trigger.id == 'arrived' }}"
+        sequence:
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is not none
+                 and trigger.from_state.state not in ['home', 'unknown', 'unavailable']
+                 and current == 'vacant' and camera_recent }}
+          - action: input_select.select_option
+            target:
+              entity_id: "{{ state_entity }}"
+            data:
+              option: occupied
+
+      # Someone left home.
+      - conditions: "{{ trigger.id == 'departed' }}"
+        sequence:
+          - condition: template
+            value_template: >-
+              {{ trigger.to_state is not none
+                 and trigger.to_state.state not in ['home', 'unknown', 'unavailable'] }}
+          - action: input_select.select_option
+            target:
+              entity_id: "{{ state_entity }}"
+            data:
+              option: vacant
+
+      # Manage the timer when the state changes.
+      - conditions: "{{ trigger.id == 'state_changed' }}"
+        sequence:
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is not none and trigger.to_state is not none
+                 and trigger.from_state.state != trigger.to_state.state }}
+          - choose:
+              - conditions: "{{ trigger.to_state.state in ['occupied', 'held'] }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ safety_s }}"
+              - conditions: "{{ trigger.to_state.state == 'checking' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ checking_s }}"
+            default:
+              - action: timer.cancel
+                target:
+                  entity_id: "{{ timer_entity }}"
+
+      # The timer ran out.
+      - conditions: "{{ trigger.id == 'timer_finished' }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ any_camera }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ current == 'checking' }}"
+                then:
+                  - action: input_select.select_option
+                    target:
+                      entity_id: "{{ state_entity }}"
+                    data:
+                      option: occupied
+                else:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ safety_s }}"
+            else:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ state_entity }}"
+                data:
+                  option: vacant

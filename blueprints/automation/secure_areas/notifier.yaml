@@ -1,0 +1,327 @@
+blueprint:
+  name: Secure Areas - Notifier
+  author: ha-secure-area-blueprints
+  description: >-
+    Sends one person's phone the Secure Areas alerts, through the Home
+    Assistant Companion app. Use one instance per person.
+
+
+    There are three notification classes: alarms while this person is home,
+    alarms while they are away, and outside activity (a camera seeing a
+    person). Each class has its own sound, swipe-to-dismiss and auto-dismiss
+    settings. Alarm notifications have "Sound alarm" and "Disable alarms"
+    buttons.
+  domain: automation
+  source_url: https://github.com/cadejager/ha-secure-area-blueprints/blob/main/blueprints/automation/secure_areas/notifier.yaml
+  input:
+    who:
+      name: Person and phone
+      input:
+        person:
+          name: Person
+          description: Decides whether this person is home or away.
+          selector:
+            entity:
+              filter:
+                - domain: person
+        notify_action:
+          name: Notify action
+          description: >-
+            The Companion app notify action for this person's phone, for
+            example `notify.mobile_app_pixel_8`.
+          selector:
+            text: {}
+        security_mode:
+          name: Security mode
+          description: input_boolean that the "Disable alarms" button turns off.
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+    home_class:
+      name: Alarm while this person is home
+      input:
+        home_sound:
+          name: Sound
+          description: &sound_help >-
+            silent: no sound. normal: normal notification sound, muted by
+            silent mode and Do Not Disturb. alarm: plays on the alarm stream
+            and breaks through silent mode. speak: like alarm, and the phone
+            reads the message aloud at full volume (Android).
+          default: speak
+          selector: &sound_selector
+            select:
+              options:
+                - silent
+                - normal
+                - alarm
+                - speak
+        home_swipe:
+          name: Can be swiped away
+          default: false
+          selector:
+            boolean: {}
+        home_dismiss:
+          name: Auto-dismiss after (minutes)
+          description: &alarm_dismiss_help >-
+            Minutes after the alarm is sent. 0 keeps it until it is dismissed.
+          default: 0
+          selector: &minutes_selector
+            number:
+              min: 0
+              max: 1440
+              unit_of_measurement: min
+        home_channel:
+          name: Android channel
+          description: &channel_help >-
+            Android remembers a channel's sound the first time it is used, so
+            use a different channel name for each class. Ignored for alarm
+            and speak, which use the alarm_stream channel.
+          default: Security alarm (home)
+          selector:
+            text: {}
+    away_class:
+      name: Alarm while this person is away
+      input:
+        away_sound:
+          name: Sound
+          description: *sound_help
+          default: normal
+          selector: *sound_selector
+        away_swipe:
+          name: Can be swiped away
+          default: true
+          selector:
+            boolean: {}
+        away_dismiss:
+          name: Auto-dismiss after (minutes)
+          description: *alarm_dismiss_help
+          default: 0
+          selector: *minutes_selector
+        away_channel:
+          name: Android channel
+          description: *channel_help
+          default: Security alarm (away)
+          selector:
+            text: {}
+    outside_class:
+      name: Outside activity
+      input:
+        outside_sound:
+          name: Sound
+          description: *sound_help
+          default: silent
+          selector: *sound_selector
+        outside_swipe:
+          name: Can be swiped away
+          default: true
+          selector:
+            boolean: {}
+        outside_dismiss:
+          name: Auto-dismiss after (minutes)
+          description: >-
+            Minutes after the camera stops seeing the person. 0 keeps it
+            until it is dismissed.
+          default: 10
+          selector: *minutes_selector
+        outside_channel:
+          name: Android channel
+          description: *channel_help
+          default: Security outside
+          selector:
+            text: {}
+    buttons:
+      name: Buttons
+      input:
+        dashboard_path:
+          name: Dashboard path (optional)
+          description: >-
+            A dashboard to open from a button, for example `/dashboard-cameras/`.
+            On alarms it replaces the camera button.
+          default: ""
+          selector:
+            text: {}
+        siren_actions:
+          name: Siren actions
+          description: What the "Sound alarm" button does, for example play a buzzer tune.
+          default: []
+          selector:
+            action: {}
+        button_timeout:
+          name: Button timeout
+          description: How long the alarm buttons keep working after the alarm is sent.
+          default:
+            minutes: 10
+          selector:
+            duration: {}
+
+mode: parallel
+max: 50
+max_exceeded: silent
+
+triggers:
+  - trigger: event
+    event_type: secure_areas_alert
+    id: alert
+  - trigger: event
+    event_type: secure_areas_clear
+    id: clear
+
+variables:
+  person: !input person
+  notify_action: !input notify_action
+  mode_entity: !input security_mode
+  dashboard_path: !input dashboard_path
+  button_input: !input button_timeout
+  button_s: >-
+    {% set d = button_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  classes:
+    home:
+      sound: !input home_sound
+      swipe: !input home_swipe
+      dismiss: !input home_dismiss
+      channel: !input home_channel
+    away:
+      sound: !input away_sound
+      swipe: !input away_swipe
+      dismiss: !input away_dismiss
+      channel: !input away_channel
+    outside:
+      sound: !input outside_sound
+      swipe: !input outside_swipe
+      dismiss: !input outside_dismiss
+      channel: !input outside_channel
+  ev: "{{ trigger.event.data }}"
+  kind: "{{ ev.get('kind', '') }}"
+  is_alarm: "{{ kind in ['motion', 'door'] }}"
+  klass: >-
+    {{ 'outside' if not is_alarm else ('home' if is_state(person, 'home') else 'away') }}
+  cfg: "{{ classes[klass] }}"
+  tag: "{{ ev.get('tag', 'secure_areas') }}"
+  camera: "{{ ev.get('camera', '') or '' }}"
+  message: "{{ ev.get('message', 'Security alert') }}"
+  sound_id: "SECURE_AREAS_SOUND_{{ person | replace('person.', '') }}_{{ trigger.event.context.id }}"
+  disable_id: "SECURE_AREAS_DISABLE_{{ person | replace('person.', '') }}_{{ trigger.event.context.id }}"
+  payload: >-
+    {% set sound = cfg.sound %}
+    {% set loud = sound in ['alarm', 'speak'] %}
+    {% set buttons = [] %}
+    {% if is_alarm %}
+      {% if dashboard_path %}
+        {% set buttons = buttons + [{'action': 'URI', 'title': 'Cameras', 'uri': dashboard_path}] %}
+      {% elif camera %}
+        {% set buttons = buttons + [{'action': 'URI', 'title': 'Camera', 'uri': 'entityId:' ~ camera}] %}
+      {% endif %}
+      {% set buttons = buttons + [{'action': sound_id, 'title': 'Sound alarm'},
+                                  {'action': disable_id, 'title': 'Disable alarms'}] %}
+    {% else %}
+      {% if camera %}
+        {% set buttons = buttons + [{'action': 'URI', 'title': 'Camera', 'uri': 'entityId:' ~ camera}] %}
+      {% endif %}
+      {% if dashboard_path %}
+        {% set buttons = buttons + [{'action': 'URI', 'title': 'Cameras', 'uri': dashboard_path}] %}
+      {% endif %}
+    {% endif %}
+    {% set level = 'critical' if loud else ('passive' if sound == 'silent' else 'active') %}
+    {% set push = {'interruption-level': level} %}
+    {% if loud %}
+      {% set push = dict(push, sound={'name': 'default', 'critical': 1, 'volume': 1.0}) %}
+    {% elif sound == 'normal' %}
+      {% set push = dict(push, sound='default') %}
+    {% endif %}
+    {% set d = {
+      'tag': tag,
+      'ttl': 0,
+      'priority': 'high',
+      'channel': 'alarm_stream' if loud else cfg.channel,
+      'importance': 'low' if sound == 'silent' else 'high',
+      'persistent': not cfg.swipe,
+      'push': push,
+      'actions': buttons
+    } %}
+    {% if camera %}{% set d = dict(d, image='/api/camera_proxy/' ~ camera) %}{% endif %}
+    {{ d }}
+
+actions:
+  - choose:
+      # ---------------------------------------------------------------
+      - conditions: "{{ trigger.id == 'alert' and kind != '' }}"
+        sequence:
+          - action: "{{ notify_action }}"
+            data:
+              title: "{{ 'Security alarm' if is_alarm else 'Outside' }}"
+              message: "{{ message }}"
+              data: "{{ payload }}"
+          - if:
+              - condition: template
+                value_template: "{{ cfg.sound == 'speak' }}"
+            then:
+              - action: "{{ notify_action }}"
+                data:
+                  message: TTS
+                  data:
+                    ttl: 0
+                    priority: high
+                    media_stream: alarm_stream_max
+                    tts_text: "{{ message }}"
+          - parallel:
+              # Alarm buttons.
+              - sequence:
+                  - condition: template
+                    value_template: "{{ is_alarm }}"
+                  - wait_for_trigger:
+                      - trigger: event
+                        event_type: mobile_app_notification_action
+                        event_data:
+                          action: "{{ sound_id }}"
+                      - trigger: event
+                        event_type: mobile_app_notification_action
+                        event_data:
+                          action: "{{ disable_id }}"
+                    timeout:
+                      seconds: "{{ button_s }}"
+                    continue_on_timeout: false
+                  - choose:
+                      - conditions: "{{ wait.trigger.event.data.action == sound_id }}"
+                        sequence: !input siren_actions
+                      - conditions: "{{ wait.trigger.event.data.action == disable_id }}"
+                        sequence:
+                          - action: input_boolean.turn_off
+                            target:
+                              entity_id: "{{ mode_entity }}"
+              # Alarm auto-dismiss, counted from when it was sent.
+              - sequence:
+                  - condition: template
+                    value_template: "{{ is_alarm and cfg.dismiss | int > 0 }}"
+                  - delay:
+                      minutes: "{{ cfg.dismiss | int }}"
+                  - action: "{{ notify_action }}"
+                    data:
+                      message: clear_notification
+                      data:
+                        tag: "{{ tag }}"
+
+      # ---------------------------------------------------------------
+      # The cause of an outside notification ended: dismiss it later,
+      # unless the camera sees someone again in the meantime.
+      - conditions: "{{ trigger.id == 'clear' and kind == 'outside_activity' }}"
+        sequence:
+          - variables:
+              dismiss_min: "{{ classes.outside.dismiss | int }}"
+              sensor: "{{ ev.get('entity_id', '') }}"
+          - condition: template
+            value_template: "{{ dismiss_min > 0 }}"
+          - delay:
+              minutes: "{{ dismiss_min }}"
+          - condition: template
+            value_template: >-
+              {{ not sensor or (is_state(sensor, 'off') and
+                 (now() - states[sensor].last_changed).total_seconds() >= dismiss_min * 60 - 5) }}
+          - action: "{{ notify_action }}"
+            data:
+              message: clear_notification
+              data:
+                tag: "{{ tag }}"
