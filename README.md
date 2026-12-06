@@ -56,8 +56,10 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
 2. **Secure Area**, one automation per area. Pick its helpers, its doors, and
    its presence and spillover sensors, and set its timeouts:
    - **Vacate timeout:** how long an occupied area with an open door must be
-     quiet before it becomes vacant. Long for bedrooms and rooms with
-     seating, short for rooms with nowhere to sit.
+     quiet before it becomes vacant. For example 15 minutes for bedrooms, 5
+     minutes for a living area, less for rooms with nowhere to sit. A room
+     whose door is left open becomes vacant this way, on its own timeout,
+     even after everyone has left through another door.
    - **Checking timeout:** after a door closes, how long to wait for someone
      to be detected. Use about 15 minutes for bedrooms, so someone lying
      still is picked up.

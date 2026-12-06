@@ -110,18 +110,6 @@ triggers:
     from: "on"
     to: "off"
     id: closed
-  # One side starts re-checking (a door of it closed): if this door is open,
-  # the other side is connected to it and re-checks too.
-  - trigger: state
-    entity_id: !input side_a
-    from: occupied
-    to: checking
-    id: a_rechecks
-  - trigger: state
-    entity_id: !input side_b
-    from: occupied
-    to: checking
-    id: b_rechecks
 
 variables:
   door_entity: !input door
@@ -296,18 +284,3 @@ actions:
                   entity_id: "{{ side_b }}"
                 data:
                   option: checking
-
-      # ---------------------------------------------------------------
-      # One side started re-checking. Through this open door the other side
-      # is part of the same space, so it re-checks too.
-      - conditions: "{{ trigger.id in ['a_rechecks', 'b_rechecks'] }}"
-        sequence:
-          - variables:
-              other: "{{ side_b if trigger.id == 'a_rechecks' else side_a }}"
-          - condition: template
-            value_template: "{{ is_state(door_entity, 'on') and is_state(other, 'occupied') }}"
-          - action: input_select.select_option
-            target:
-              entity_id: "{{ other }}"
-            data:
-              option: checking

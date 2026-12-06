@@ -811,8 +811,8 @@ def sc_zone_arrival_counts():
     expect("outside", area("outside"), "checking")
 
 
-def sc_connected_areas_recheck():
-    """Bedroom door open; leaving by the front door makes the bedroom re-check too and vacate."""
+def sc_open_door_room_vacates_on_its_own():
+    """Bedroom door left open; leaving by the front door: the bedroom still vacates on its own timeout."""
     reset()
     door("bedroom", True); wait(1)
     set_area("main", "occupied"); set_area("bedroom", "occupied"); wait(5)
@@ -820,12 +820,10 @@ def sc_connected_areas_recheck():
     door("front", True); wait(1)
     door("front", False); wait(1)
     expect("main", area("main"), "checking")
-    expect("bedroom", area("bedroom"), "checking")
-    wait(5)
+    wait(9)
     expect("main after", area("main"), "vacant")
     expect("bedroom after", area("bedroom"), "vacant")
     expect_alerts(log, [])
-
 
 def sc_second_door_restarts_check():
     """A second door of an area closing while it is checking starts the check over."""

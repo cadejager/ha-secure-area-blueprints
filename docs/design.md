@@ -52,8 +52,10 @@ Each secure area has one state, stored in an `input_select` helper:
 Each area has its own timeout (a `timer` helper), configurable per area:
 
 - **Vacate timeout:** how long an `occupied` area with no presence or
-  spillover activity waits before becoming `vacant`. Bedrooms and living
-  rooms usually need long values; rooms with nowhere to sit can be short.
+  spillover activity waits before becoming `vacant`, for example 15 minutes
+  for bedrooms and 5 minutes for a living area; rooms with nowhere to sit can
+  be shorter. A room whose door is left open vacates this way on its own
+  timeout, even after everyone has left through another door.
 - **Checking timeout:** how long a `checking` area waits for activity after a
   door closes before becoming `vacant`. Bedrooms need a long one (for
   example 15 minutes) so someone lying still is picked up.
@@ -147,13 +149,6 @@ sensor that merely stays on does not keep the area checking (or occupied).
 Both sides that are `occupied` or `held` become `checking`, and each starts
 its checking timer. This applies to Outside too. Detection on a side then
 resolves it to `held`/`occupied`; silence resolves it to `vacant`.
-
-Areas joined by open doors are one space: when an area goes from `occupied`
-to `checking`, every `occupied` area connected to it through open doors
-re-checks too, and so on through the home. For example, with the bedroom
-door open, closing the front door makes both the living area and the
-bedroom re-check, and each becomes `vacant` after its own checking timeout
-if nothing is detected.
 
 ### Outside
 
