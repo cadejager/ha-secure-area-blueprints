@@ -23,8 +23,9 @@ helpers. See [docs/design.md](docs/design.md) for the full behavior.
   - `vacant`: nobody inside; armed.
   - `occupied`: someone inside, a door is open; becomes vacant after the
     vacate timeout with no activity.
-  - `held`: someone was seen after every door closed; stays occupied with no
-    timeout until a door opens (someone asleep out of view).
+  - `held`: someone was seen after every door closed; stays occupied until a
+    door opens, or until the clearing timeout passes with no presence
+    detected (someone asleep out of view).
   - `checking`: a door just closed; waiting for activity to decide.
 
 ## Blueprints
@@ -33,15 +34,17 @@ helpers. See [docs/design.md](docs/design.md) for the full behavior.
 |---|---|---|
 | **Secure Area** | once per secure area | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fsecure_area.yaml) |
 | **Secure Door** | once per door | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fsecure_door.yaml) |
-| **Secure Areas - Outside** | once | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Foutside.yaml) |
-| **Secure Areas - Notifier** | once per person | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fnotifier.yaml) |
+| **Secure Area Outside** | once | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Foutside.yaml) |
+| **Secure Area Notifier** | once per person | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcadejager%2Fha-secure-area-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsecure_areas%2Fnotifier.yaml) |
 
 You can also copy the files from `blueprints/automation/secure_areas/` into
 `<config>/blueprints/automation/secure_areas/` and reload automations.
 
 ## Setup
 
-1. **Create the helpers.** For each secure area, and for Outside, create:
+1. **Create the helpers.** For each secure area, and for Outside, create
+   (Outside uses its own blueprint in step 4, never a Secure Area
+   automation):
    - an **input_select** with the options `vacant`, `occupied`, `held`,
      `checking`, and
    - a **timer** (turn on "Restore" so it survives restarts).
@@ -55,8 +58,15 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
    - **Vacate timeout:** how long an occupied area with an open door must be
      quiet before it becomes vacant. Long for bedrooms and rooms with
      seating, short for rooms with nowhere to sit.
-   - **Checking timeout:** after a door closes, how long to wait for activity.
-     Make it longer than your sensors' clear delay.
+   - **Checking timeout:** after a door closes, how long to wait for someone
+     to be detected. Use about 15 minutes for bedrooms, so someone lying
+     still is picked up.
+   - **Clearing timeout:** a held room with no presence detected for this
+     long becomes vacant. About 1 hour for bathrooms, 3 hours for common
+     areas, 10 hours for bedrooms.
+   - **Sensor clear delay:** how long the area's presence sensors stay on
+     after someone leaves their view. A sensor still on this long after a
+     door closes means someone is inside.
    - **Door-close settle time:** presence this soon after a door closes is
      ignored, since the sensor may see the door or the person closing it.
    - **Robot vacuum (optional):** the vacuum entity, whether its dock is in
@@ -64,18 +74,20 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
 
 3. **Secure Door**, one automation per door. Pick the two areas' helpers.
    For an exterior door, turn on **Exterior door**, use the Outside helper as
-   side B, and pick the people who live here.
-   **Arrival grace period** and **earlier arrival window** set how long
-   after and before the door opens a phone arriving home still counts.
+   side B. **Arrival grace period** is how long a door opening into an
+   empty home waits for a phone to arrive before alarming (an arrival
+   shortly before the door opens already counts, through Outside).
 
-4. **Secure Areas - Outside**, once. Pick the Outside helpers, the people
+4. **Secure Area Outside**, once. Pick the Outside helpers, the people
    who live here, and the camera person sensors (for example Frigate's
    `binary_sensor.<camera>_person_occupancy`). Outside re-checks with the
    cameras whenever an exterior door closes, so someone who goes out stays
-   tracked only if a camera sees them. **Minimum time away** keeps
+   tracked only if a camera sees them. A resident arriving home marks it
+   `checking` for the checking timeout, which is how the exterior doors know
+   someone is about to come in. **Minimum time away** keeps
    a phone briefly dropping off Wi-Fi from counting as an arrival.
 
-5. **Secure Areas - Notifier**, once per person. Pick the person, enter
+5. **Secure Area Notifier**, once per person. Pick the person, enter
    their phone's Companion app notify action (for example
    `notify.mobile_app_pixel_8`), the phone type (Android or iPhone), and set
    the three notification classes:
@@ -102,6 +114,11 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
   `vacant` while someone is in it needs a longer vacate or checking timeout.
 - A sensor zone that can see past the area's doors belongs in **spillover**,
   not presence.
+- The blueprints take binary sensors only. Some sensors report a people
+  count per zone instead (for example the LD2450 radar). Make a template
+  binary sensor for each zone that is on when its count is above 0, for
+  example `{{ states('sensor.office_zone_1_target_count') | int(0) > 0 }}`,
+  and use that.
 - Android remembers a notification channel's sound the first time it is used.
   To change a class's sound later, either use a new channel name or change
   the channel in Android's notification settings.

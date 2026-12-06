@@ -39,9 +39,8 @@ blueprint:
         doors:
           name: Doors
           description: >-
-            Every door contact sensor on the edge of this area (on = open).
-            Leave empty for an area with no doors; it will never be `held`.
-          default: []
+            Every door contact sensor on the edge of this area (on = open),
+            including doors to Outside. Every area has at least one.
           selector:
             entity:
               multiple: true
@@ -88,10 +87,22 @@ blueprint:
         checking_timeout:
           name: Checking timeout
           description: >-
-            After a door closes, how long to wait for activity before deciding
-            the area is vacant. Make it longer than your sensors' clear delay.
+            After a door closes, how long to wait for someone to be detected
+            before deciding the area is vacant. Use a long value (for example
+            15 minutes) for bedrooms, so someone lying still is picked up.
           default:
             minutes: 2
+          selector:
+            duration: {}
+        clear_timeout:
+          name: Clearing timeout
+          description: >-
+            A held area (doors closed, someone inside) becomes vacant after
+            this long with no presence detected. Each detection restarts it.
+            Suggested: 1 hour for bathrooms, 3 hours for common areas, 10
+            hours for bedrooms.
+          default:
+            hours: 3
           selector:
             duration: {}
         door_grace:
@@ -131,6 +142,19 @@ blueprint:
               min: 0
               max: 60
               unit_of_measurement: s
+        sensor_clear_delay:
+          name: Sensor clear delay
+          description: >-
+            How long this area's presence sensors stay on after a person
+            leaves their view. If a presence sensor is still on this long
+            after a door closed (plus the settle time), someone is inside.
+            Set it at least as long as your sensors' hold or clear time.
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 600
+              unit_of_measurement: s
     alarm:
       name: Alarm
       input:
@@ -156,8 +180,10 @@ blueprint:
         vacuum:
           name: Vacuum
           description: >-
-            While this vacuum is running (and for the cooldown after), presence
-            in this area is ignored if the vacuum could have reached it.
+            While this vacuum is moving (cleaning or returning to its dock,
+            and for the cooldown after it stops), presence in this area is
+            ignored if the vacuum could have reached it. A paused or stuck
+            vacuum does not suppress alarms.
           default: ""
           selector:
             entity:
@@ -248,9 +274,11 @@ variables:
   vacuum_path: !input vacuum_path_doors
   door_grace: !input door_grace
   close_settle: !input close_settle
+  sensor_clear_delay: !input sensor_clear_delay
   confirm_delay: !input confirm_delay
   vacate_input: !input vacate_timeout
   checking_input: !input checking_timeout
+  clear_input: !input clear_timeout
   cooldown_input: !input vacuum_cooldown
   vacate_s: >-
     {% set d = vacate_input %}
@@ -264,6 +292,16 @@ variables:
       + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float %}
     {% else %}{% set s = as_timedelta(d | string).total_seconds() %}{% endif %}
     {{ [s | int, 1] | max }}
+  clear_s: >-
+    {% set d = clear_input %}
+    {% if d is mapping %}{% set s = d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float %}
+    {% else %}{% set s = as_timedelta(d | string).total_seconds() %}{% endif %}
+    {{ [s | int, 1] | max }}
+  # First look after entering checking: past the settle time and the
+  # sensors' clear delay, a presence sensor that is still on means someone.
+  probe_s: >-
+    {{ [[close_settle | int + sensor_clear_delay | int, 1] | max, checking_s | int] | min }}
   cooldown_s: >-
     {% set d = cooldown_input %}
     {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
@@ -281,11 +319,11 @@ variables:
     {{ doors | count > 0 and expand(doors)
        | selectattr('last_changed', '>', now() - timedelta(seconds=close_settle | float))
        | list | count > 0 }}
-  vacuum_suppressed: >-
+  vacuum_suppressed: &vacuum_template >-
     {% if not vacuum or states[vacuum] is none %}{{ false }}
     {% else %}
       {% set v = states[vacuum] %}
-      {% set active = v.state in ['cleaning', 'returning', 'paused', 'error'] %}
+      {% set active = v.state in ['cleaning', 'returning'] %}
       {% set recent = (now() - v.last_changed).total_seconds() < cooldown_s | float %}
       {% if not (active or recent) %}{{ false }}
       {% elif vacuum_home %}{{ true }}
@@ -322,6 +360,12 @@ actions:
                   # A door may have opened from an occupied side meanwhile.
                   - condition: template
                     value_template: "{{ is_state(state_entity, 'vacant') }}"
+                  # The vacuum may have started moving just before it
+                  # reported cleaning.
+                  - variables:
+                      vacuum_suppressed: *vacuum_template
+                  - condition: template
+                    value_template: "{{ not vacuum_suppressed }}"
                   - variables:
                       recent_door: >-
                         {{ doors | count > 0 and expand(doors)
@@ -362,6 +406,13 @@ actions:
                       entity_id: "{{ state_entity }}"
                     data:
                       option: "{{ occupied_state }}"
+              - conditions: "{{ current == 'held' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ clear_s }}"
               - conditions: "{{ current == 'occupied' }}"
                 sequence:
                   - if:
@@ -396,12 +447,13 @@ actions:
         sequence:
           - condition: template
             value_template: >-
-              {{ current in ['occupied', 'checking'] and not is_state(timer_entity, 'active') }}
+              {{ current in ['occupied', 'checking', 'held'] and not is_state(timer_entity, 'active') }}
           - action: timer.start
             target:
               entity_id: "{{ timer_entity }}"
             data:
-              duration: "{{ vacate_s if current == 'occupied' else checking_s }}"
+              duration: >-
+                {{ {'occupied': vacate_s, 'checking': checking_s, 'held': clear_s}[current] }}
 
       # A spillover sensor detected something: only extends occupancy.
       - conditions: "{{ trigger.id == 'spillover_on' }}"
@@ -454,7 +506,14 @@ actions:
                     target:
                       entity_id: "{{ timer_entity }}"
                     data:
-                      duration: "{{ checking_s }}"
+                      duration: "{{ probe_s }}"
+              - conditions: "{{ trigger.to_state.state == 'held' }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ clear_s }}"
             default:
               - action: timer.cancel
                 target:
@@ -463,6 +522,10 @@ actions:
       # The timer ran out: decide.
       - conditions: "{{ trigger.id == 'timer_finished' }}"
         sequence:
+          # Ignore a finish that raced with a state change or a restart.
+          - condition: template
+            value_template: >-
+              {{ is_state(state_entity, current) and not is_state(timer_entity, 'active') }}
           - choose:
               - conditions: "{{ current == 'occupied' }}"
                 sequence:
@@ -475,6 +538,23 @@ actions:
                           entity_id: "{{ timer_entity }}"
                         data:
                           duration: "{{ vacate_s }}"
+                    else:
+                      - action: input_select.select_option
+                        target:
+                          entity_id: "{{ state_entity }}"
+                        data:
+                          option: vacant
+              - conditions: "{{ current == 'held' }}"
+                sequence:
+                  - if:
+                      - condition: template
+                        value_template: "{{ any_presence }}"
+                    then:
+                      - action: timer.start
+                        target:
+                          entity_id: "{{ timer_entity }}"
+                        data:
+                          duration: "{{ clear_s }}"
                     else:
                       - action: input_select.select_option
                         target:
@@ -498,6 +578,17 @@ actions:
                               entity_id: "{{ timer_entity }}"
                             data:
                               duration: "{{ checking_s }}"
+                      # The first look found nobody: wait out the rest of
+                      # the checking timeout.
+                      - conditions: >-
+                          {{ (now() - states[state_entity].last_changed).total_seconds() < checking_s | float - 1 }}
+                        sequence:
+                          - action: timer.start
+                            target:
+                              entity_id: "{{ timer_entity }}"
+                            data:
+                              duration: >-
+                                {{ [(checking_s | float - (now() - states[state_entity].last_changed).total_seconds()) | int, 1] | max }}
                     default:
                       - action: input_select.select_option
                         target:

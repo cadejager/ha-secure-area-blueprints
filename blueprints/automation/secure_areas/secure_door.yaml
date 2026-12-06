@@ -4,8 +4,9 @@ blueprint:
   description: >-
     Links the two secure areas on either side of one door. When the door
     opens, an occupied side makes the other side occupied; if both sides are
-    vacant, a `door` alarm is raised (for an exterior door, only if nobody
-    arrives home within the grace period). When the door closes, both sides
+    vacant, a `door` alarm is raised (for an exterior door, only if Outside
+    stays vacant through the grace period: the Outside blueprint marks it
+    `checking` when someone arrives home). When the door closes, both sides
     switch to `checking` so each Secure Area, and Outside, can decide whether
     it is still occupied.
 
@@ -53,34 +54,16 @@ blueprint:
           default: false
           selector:
             boolean: {}
-        people:
-          name: People
-          description: >-
-            Exterior doors only: people whose arrival home within the grace
-            period means a door opening into an empty home is not an alarm.
-          default: []
-          selector:
-            entity:
-              multiple: true
-              filter:
-                - domain: person
         arrival_grace:
           name: Arrival grace period
           description: >-
-            Exterior doors only: how long to wait for someone to arrive home
-            after the door opens into an empty home.
+            Exterior doors only: when the door opens into an empty home with
+            Outside vacant, how long to wait for someone to arrive home (the
+            Outside blueprint then marks Outside checking) before raising the
+            alarm. An arrival shortly before the door opens already shows as
+            Outside checking.
           default:
             seconds: 30
-          selector:
-            duration: {}
-        arrival_lookback:
-          name: Earlier arrival window
-          description: >-
-            Exterior doors only: an arrival home this long before the door
-            opens also counts (a phone can join Wi-Fi well before its owner
-            reaches the door).
-          default:
-            minutes: 2
           selector:
             duration: {}
     alarm_section:
@@ -134,18 +117,11 @@ variables:
   side_a: !input side_a
   side_b: !input side_b
   exterior: !input exterior
-  people: !input people
   grace_input: !input arrival_grace
-  lookback_input: !input arrival_lookback
   mode_entity: !input security_mode
   camera: !input camera
   grace_s: >-
     {% set d = grace_input %}
-    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
-      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
-    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
-  lookback_s: >-
-    {% set d = lookback_input %}
     {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
       + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
     {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
@@ -155,18 +131,12 @@ variables:
   a_present: "{{ a in present_states }}"
   b_present: "{{ b in present_states }}"
   door_slug: "{{ door_name | slugify }}"
-  people_home: "{{ people | select('is_state', 'home') | list | count }}"
-  recent_arrival: >-
-    {{ people | count > 0 and expand(people)
-       | selectattr('state', 'eq', 'home')
-       | selectattr('last_changed', '>', now() - timedelta(seconds=[grace_s | float, lookback_s | float] | max))
-       | list | count > 0 }}
 
 actions:
   - choose:
       # ---------------------------------------------------------------
       # A Secure Area saw motion while vacant. If this door is open and the
-      # other side is occupied or held, someone just walked through: mark
+      # other side is occupied, held or checking, someone walked through: mark
       # that area occupied so it raises no alarm.
       - conditions: "{{ trigger.id == 'motion_check' }}"
         sequence:
@@ -176,7 +146,7 @@ actions:
           - condition: template
             value_template: >-
               {{ other != '' and is_state(door_entity, 'on')
-                 and states(other) in ['occupied', 'held']
+                 and states(other) in ['occupied', 'held', 'checking']
                  and is_state(asking, 'vacant') }}
           - action: input_select.select_option
             target:
@@ -248,10 +218,9 @@ actions:
                       message: "{{ door_name }} opened while both sides were empty."
               # Exterior door into an empty home from an empty outside: wait
               # for an arrival.
-              - conditions: "{{ exterior and not a_present and not b_present and not recent_arrival }}"
+              - conditions: "{{ exterior and not a_present and not b_present }}"
                 sequence:
-                  - wait_template: >-
-                      {{ people | select('is_state', 'home') | list | count > people_home | int }}
+                  - wait_template: "{{ not is_state(side_b, 'vacant') }}"
                     timeout:
                       seconds: "{{ grace_s }}"
                     continue_on_timeout: true
