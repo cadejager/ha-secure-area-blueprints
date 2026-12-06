@@ -38,7 +38,13 @@ blueprint:
                 - domain: timer
         people:
           name: People
-          description: People who live here. Arrivals and departures update Outside.
+          description: >-
+            People who live here. Their arrivals tell the exterior doors that
+            someone is about to come in. Give each person a reliable home
+            state: combine the Companion app's location with Wi-Fi or ping
+            trackers, or give router/ping trackers a few minutes of
+            consider_home, so a sleeping phone does not look like it left and
+            came back.
           selector:
             entity:
               multiple: true
@@ -50,8 +56,12 @@ blueprint:
         person_sensors:
           name: Camera person sensors
           description: >-
-            Binary sensors that turn on when a camera sees a person, for
-            example Frigate's `binary_sensor.<camera>_person_occupancy`.
+            Binary sensors that turn on when a camera sees a person on the
+            property, for example Frigate's
+            `binary_sensor.<camera>_person_occupancy`. If a camera can see the
+            street, use a Frigate zone sensor for the yard or driveway
+            (`binary_sensor.<zone>_person_occupancy`) or a motion mask, so
+            passers-by do not keep Outside occupied.
           default: []
           selector:
             entity:
@@ -78,9 +88,10 @@ blueprint:
         min_away:
           name: Minimum time away
           description: >-
-            An arrival only counts if the person was away at least this long,
-            so a phone briefly dropping off Wi-Fi, or a restart, is not taken
-            for someone coming home.
+            Coming home from `not_home` only counts as an arrival if the
+            person was away at least this long, so a phone briefly dropping
+            off Wi-Fi is not taken for someone coming home. Coming home from
+            a named zone always counts.
           default:
             minutes: 10
           selector:
@@ -234,21 +245,34 @@ actions:
               tag: "secure_areas_outside_{{ trigger.entity_id.split('.')[1] }}"
 
       # Someone who was really away arrived home: they are outside, about
-      # to come in. Checking lets the exterior doors expect them, and a
-      # camera seeing them confirms it.
+      # to come in. Tell the exterior doors, and make Outside checking (or
+      # start its check over) so a camera seeing them confirms it.
       - conditions: "{{ trigger.id == 'arrived' }}"
         sequence:
           - condition: template
             value_template: >-
               {{ trigger.from_state is not none
                  and trigger.from_state.state not in ['home', 'unknown', 'unavailable']
-                 and (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() >= min_away_s
-                 and is_state(state_entity, 'vacant') }}
-          - action: input_select.select_option
-            target:
-              entity_id: "{{ state_entity }}"
-            data:
-              option: checking
+                 and (trigger.from_state.state != 'not_home'
+                      or (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() >= min_away_s) }}
+          - event: secure_areas_arrival
+            event_data:
+              person: "{{ trigger.entity_id }}"
+          - choose:
+              - conditions: "{{ is_state(state_entity, 'vacant') }}"
+                sequence:
+                  - action: input_select.select_option
+                    target:
+                      entity_id: "{{ state_entity }}"
+                    data:
+                      option: checking
+              - conditions: "{{ is_state(state_entity, 'checking') }}"
+                sequence:
+                  - action: timer.start
+                    target:
+                      entity_id: "{{ timer_entity }}"
+                    data:
+                      duration: "{{ checking_s }}"
 
       # Home Assistant started or automations reloaded: restart a timer the
       # restart lost.
@@ -263,13 +287,15 @@ actions:
             data:
               duration: "{{ checking_s if current == 'checking' else safety_s }}"
 
-      # Someone left home.
+      # Someone left home. While Outside is checking (someone may be about
+      # to come in), its timer decides instead.
       - conditions: "{{ trigger.id == 'departed' }}"
         sequence:
           - condition: template
             value_template: >-
               {{ trigger.to_state is not none
-                 and trigger.to_state.state not in ['home', 'unknown', 'unavailable'] }}
+                 and trigger.to_state.state not in ['home', 'unknown', 'unavailable']
+                 and is_state(state_entity, 'occupied') }}
           - action: input_select.select_option
             target:
               entity_id: "{{ state_entity }}"

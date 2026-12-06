@@ -84,7 +84,11 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
    cameras whenever an exterior door closes, so someone who goes out stays
    tracked only if a camera sees them. A resident arriving home marks it
    `checking` for the checking timeout, which is how the exterior doors know
-   someone is about to come in. **Minimum time away** keeps
+   someone is about to come in. Make sure each person's home state is
+   reliable (Companion app location combined with Wi-Fi or ping, or a few
+   minutes of `consider_home` on router/ping trackers), and that the camera
+   sensors only see the property (use Frigate zone sensors or masks if a
+   camera sees the street). **Minimum time away** keeps
    a phone briefly dropping off Wi-Fi from counting as an arrival.
 
 5. **Secure Area Notifier**, once per person. Pick the person, enter
