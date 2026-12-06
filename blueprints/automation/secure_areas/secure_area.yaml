@@ -78,8 +78,8 @@ blueprint:
           name: Vacate timeout
           description: >-
             How long an occupied area with an open door must see no activity
-            before it becomes vacant. Use long values for bedrooms and rooms
-            with seating.
+            before it becomes vacant. For example 15 minutes for bedrooms, 5
+            minutes for a living area, less for rooms with nowhere to sit.
           default:
             minutes: 15
           selector:
@@ -246,6 +246,11 @@ triggers:
     to: "on"
     id: presence_back
   - trigger: state
+    entity_id: !input doors
+    from: "on"
+    to: "off"
+    id: door_closed
+  - trigger: state
     entity_id: !input state_helper
     id: state_changed
   - trigger: homeassistant
@@ -312,6 +317,16 @@ variables:
   all_doors_closed: >-
     {{ doors | count > 0 and doors | select('is_state', 'on') | list | count == 0 }}
   any_presence: "{{ presence | select('is_state', 'on') | list | count > 0 }}"
+  # When the current check started: the later of entering checking and the
+  # last time one of this area's doors moved.
+  check_elapsed: >-
+    {% set t = [states[state_entity].last_changed] + (expand(doors) | map(attribute='last_changed') | list) %}
+    {{ (now() - (t | max)).total_seconds() }}
+  # A presence sensor back online after a long outage reports a real
+  # detection; after a short one (a restart, a brief dropout) it may not.
+  long_outage: >-
+    {{ trigger.id == 'presence_back' and trigger.from_state is not none
+       and (now() - trigger.from_state.last_changed).total_seconds() > 300 }}
   any_activity: >-
     {{ (presence + spillover) | select('is_state', 'on') | list | count > 0 }}
   occupied_state: "{{ 'held' if all_doors_closed else 'occupied' }}"
@@ -343,7 +358,7 @@ variables:
 actions:
   - choose:
       # A presence sensor detected someone.
-      - conditions: "{{ trigger.id == 'presence_on' }}"
+      - conditions: "{{ trigger.id == 'presence_on' or long_outage }}"
         sequence:
           - choose:
               - conditions: "{{ current == 'vacant' }}"
@@ -433,7 +448,7 @@ actions:
 
       # A presence sensor came back online already detecting: assume a
       # person rather than raise an alarm.
-      - conditions: "{{ trigger.id == 'presence_back' and current == 'vacant' }}"
+      - conditions: "{{ trigger.id == 'presence_back' and not long_outage and current == 'vacant' }}"
         sequence:
           - action: input_select.select_option
             target:
@@ -454,6 +469,17 @@ actions:
             data:
               duration: >-
                 {{ {'occupied': vacate_s, 'checking': checking_s, 'held': clear_s}[current] }}
+
+      # Another of this area's doors closed while it was already checking:
+      # start the check over (the Secure Door only re-checks occupied and
+      # held sides).
+      - conditions: "{{ trigger.id == 'door_closed' and current == 'checking' }}"
+        sequence:
+          - action: timer.start
+            target:
+              entity_id: "{{ timer_entity }}"
+            data:
+              duration: "{{ probe_s }}"
 
       # A spillover sensor detected something: only extends occupancy.
       - conditions: "{{ trigger.id == 'spillover_on' }}"
@@ -529,9 +555,11 @@ actions:
           - choose:
               - conditions: "{{ current == 'occupied' }}"
                 sequence:
+                  # Only presence still on keeps it; spillover extends the
+                  # timer only when it detects something new.
                   - if:
                       - condition: template
-                        value_template: "{{ any_activity }}"
+                        value_template: "{{ any_presence }}"
                     then:
                       - action: timer.start
                         target:
@@ -571,24 +599,16 @@ actions:
                               entity_id: "{{ state_entity }}"
                             data:
                               option: "{{ occupied_state }}"
-                      - conditions: "{{ any_activity and not vacuum_suppressed }}"
-                        sequence:
-                          - action: timer.start
-                            target:
-                              entity_id: "{{ timer_entity }}"
-                            data:
-                              duration: "{{ checking_s }}"
                       # The first look found nobody: wait out the rest of
                       # the checking timeout.
-                      - conditions: >-
-                          {{ (now() - states[state_entity].last_changed).total_seconds() < checking_s | float - 1 }}
+                      - conditions: "{{ check_elapsed | float < checking_s | float - 1 }}"
                         sequence:
                           - action: timer.start
                             target:
                               entity_id: "{{ timer_entity }}"
                             data:
                               duration: >-
-                                {{ [(checking_s | float - (now() - states[state_entity].last_changed).total_seconds()) | int, 1] | max }}
+                                {{ [(checking_s | float - check_elapsed | float) | int, 1] | max }}
                     default:
                       - action: input_select.select_option
                         target:

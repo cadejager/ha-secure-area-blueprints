@@ -52,8 +52,10 @@ Each secure area has one state, stored in an `input_select` helper:
 Each area has its own timeout (a `timer` helper), configurable per area:
 
 - **Vacate timeout:** how long an `occupied` area with no presence or
-  spillover activity waits before becoming `vacant`. Bedrooms and living
-  rooms usually need long values; rooms with nowhere to sit can be short.
+  spillover activity waits before becoming `vacant`, for example 15 minutes
+  for bedrooms and 5 minutes for a living area; rooms with nowhere to sit can
+  be shorter. A room whose door is left open vacates this way on its own
+  timeout, even after everyone has left through another door.
 - **Checking timeout:** how long a `checking` area waits for activity after a
   door closes before becoming `vacant`. Bedrooms need a long one (for
   example 15 minutes) so someone lying still is picked up.
@@ -100,14 +102,20 @@ presence sensor is **still on** at the first look, which comes after the
 settle time plus the **sensor clear delay** (default 30 s: set it to at least
 your sensors' hold time). This catches someone who stays in view the whole
 time. Otherwise it keeps waiting until the checking timeout, then becomes
-`vacant`.
+`vacant`. Another of its doors closing while it is checking starts the check
+over. A spillover detection restarts the checking timeout, but a spillover
+sensor that merely stays on does not keep the area checking (or occupied).
 
 ### Sensors coming back online, and restarts
 
-- A door sensor that comes back from `unavailable` already open updates the
-  areas as if it opened, but raises no alarm (it may have opened long ago).
+- A door sensor that comes back from `unavailable` already open after a
+  **short** outage (up to 5 minutes, as at a restart) updates the areas as if
+  it opened, but raises no alarm (it may have opened long ago). After a
+  longer outage, such as a battery sensor marked unavailable, its first
+  report is treated as a real opening.
 - A presence sensor that comes back from `unavailable` already detecting
-  marks a `vacant` area `occupied`, with no alarm.
+  after a short outage marks a `vacant` area `occupied`, with no alarm; after
+  a long outage it is treated as a real detection.
 - When Home Assistant starts or automations reload, an area (and Outside)
   whose timer is not running gets its timer restarted from the full
   timeout. A `held` area stays held until its clearing timeout.
@@ -116,7 +124,8 @@ time. Otherwise it keeps waiting until the checking timeout, then becomes
 
 ### Spillover sensor triggers
 
-- `occupied` / `checking` → restart the timer (does not change state).
+- `occupied` / `checking` → restart the timer (does not change state). Only
+  a new detection does this.
 - `held` / `vacant` → ignored.
 
 ### A door opens
@@ -126,11 +135,14 @@ time. Otherwise it keeps waiting until the checking timeout, then becomes
   Which way anyone went is not guessed; it is settled when the door closes.
 - If **both** sides are `vacant`:
   - **Interior door:** `door` alarm immediately.
-  - **Exterior door:** wait a grace period (default 30 s) for Outside to
-    stop being `vacant`, which is what a resident arriving home does (see
-    *Outside*). If it stays vacant, raise an alarm. An arrival shortly before
-    the door opened has already made Outside `checking`, so the door is not
-    an alarm at all. Outside is not marked occupied from an empty inside.
+  - **Exterior door:** wait a grace period (default 30 s) for a resident to
+    arrive home (Secure Area Outside announces it with a
+    `secure_areas_arrival` event). If nobody arrives, raise an alarm. The
+    inside is only marked `occupied` once the wait ends, so reopening the
+    door, or opening another exterior door, cannot make the home look
+    occupied and cancel the alarm. An arrival shortly before the door
+    opened has already made Outside `checking`, so the door is not an alarm
+    at all. Outside is not marked occupied from an empty inside.
 
 ### A door closes
 
@@ -150,16 +162,22 @@ to be partial.
   it becomes `vacant`. So someone who goes out and is never seen by a camera
   is not tracked as outside, and coming back in to an empty home needs an
   arrival like any entry.
-- **Arrival:** a person who was away for at least the **minimum time away**
-  (default 10 min) arrives home → Outside becomes `checking`. They are
+- **Arrival:** a person arrives home from a named zone, or from `not_home`
+  after at least the **minimum time away** (default 10 min) → Outside
+  becomes `checking` (or, if already checking, starts its check over), and
+  the exterior doors are told with a `secure_areas_arrival` event. They are
   outside and about to come in, so the exterior doors expect them for the
   checking timeout, and a camera seeing them makes Outside `occupied`. A
   phone that only briefly dropped off Wi-Fi, or a person changing from
-  `unknown` at a restart, is not an arrival.
+  `unknown` at a restart, is not an arrival. Person entities need a
+  reliable home state: combine the Companion app's location with Wi-Fi or
+  ping trackers, or give router trackers a few minutes of `consider_home`.
 - **Stays occupied** while cameras keep seeing people; each detection
   restarts its clearing timeout.
-- **Becomes vacant** when the number of people home decreases (someone
-  left), or after the clearing timeout (default 1 h) with no detections.
+- **Becomes vacant** when someone leaves home while it is `occupied`, or
+  after the clearing timeout (default 1 h) with no detections. While it is
+  `checking` (someone may be about to come in), a departure leaves it to the
+  checking timeout.
 - Cameras only confirm or extend Outside while **at least one resident is
   home**. With nobody home, a guest or cleaner seen leaving does not keep
   Outside occupied (which would disarm the exterior doors).

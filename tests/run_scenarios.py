@@ -754,6 +754,100 @@ def sc_wifi_flap_does_not_excuse_door():
     expect_alerts(log, ["door"])
 
 
+def alert_kinds(log):
+    return [a.get("kind") if isinstance(a, dict) else a for a in log.alerts()]
+
+
+def sc_reopen_exterior_door_still_alarms():
+    """Home empty; someone opens the front door, closes it, reopens it within the grace: still a door alarm."""
+    reset(home=())
+    log = Log()
+    door("front", True); wait(1)
+    door("front", False); wait(1.5)
+    door("front", True); wait(6)
+    expect("door alarm sent", "door" in alert_kinds(log), True)
+
+
+def sc_second_exterior_door_still_alarms():
+    """Home empty; front door opens, then the back door within the grace: door alarms."""
+    reset(home=())
+    log = Log()
+    door("front", True); wait(2)
+    door("back", True); wait(6)
+    expect("door alarms", alert_kinds(log).count("door") >= 1, True)
+    expect("outside", area("outside"), "vacant")
+
+
+def sc_arrival_while_checking_restarts():
+    """Two people arrive a few seconds apart: the second arrival keeps Outside checking."""
+    reset(home=())
+    person("alice", "home"); wait(3)
+    expect("outside", area("outside"), "checking")
+    person("bob", "home"); wait(2.5)
+    expect("outside still checking", area("outside"), "checking")
+    log = Log()
+    door("front", True); wait(7)
+    expect_alerts(log, [])
+
+
+def sc_departure_while_checking():
+    """Someone arrives; someone else drives off right after: Outside keeps checking, no false alarm."""
+    reset(home=("bob",))
+    wait(6)  # let reset's own arrival pass
+    expect("outside before", area("outside"), "vacant")
+    person("alice", "home"); wait(1)
+    person("bob", "not_home"); wait(1)
+    expect("outside", area("outside"), "checking")
+    log = Log()
+    door("front", True); wait(7)
+    expect_alerts(log, [])
+
+
+def sc_zone_arrival_counts():
+    """Coming home from a named zone counts as an arrival even after a short time there."""
+    reset(home=())
+    person("alice", "Near home"); wait(1)
+    person("alice", "home"); wait(1)
+    expect("outside", area("outside"), "checking")
+
+
+def sc_open_door_room_vacates_on_its_own():
+    """Bedroom door left open; leaving by the front door: the bedroom still vacates on its own timeout."""
+    reset()
+    door("bedroom", True); wait(1)
+    set_area("main", "occupied"); set_area("bedroom", "occupied"); wait(5)
+    log = Log()
+    door("front", True); wait(1)
+    door("front", False); wait(1)
+    expect("main", area("main"), "checking")
+    wait(9)
+    expect("main after", area("main"), "vacant")
+    expect("bedroom after", area("bedroom"), "vacant")
+    expect_alerts(log, [])
+
+def sc_second_door_restarts_check():
+    """A second door of an area closing while it is checking starts the check over."""
+    reset()
+    door("laundry", True); door("back", True); wait(7)
+    set_area("laundry", "vacant"); set_area("main", "vacant"); set_area("outside", "vacant"); wait(1)
+    set_area("laundry", "occupied"); wait(1)
+    door("laundry", False); wait(2)
+    expect("laundry checking", area("laundry"), "checking")
+    door("back", False); wait(2.5)  # the first check alone would have ended at 3 s
+    expect("still checking after second close", area("laundry"), "checking")
+    wait(3)
+    expect("laundry", area("laundry"), "vacant")
+
+
+def sc_spillover_stuck_on_does_not_keep_occupied():
+    """A spillover sensor that stays on does not keep an occupied area from vacating."""
+    reset()
+    door("bedroom", True); wait(1)
+    set_area("main", "vacant"); set_area("bedroom", "occupied"); wait(0.5)
+    sensor("bedroom_spillover", True); wait(11)
+    expect("bedroom", area("bedroom"), "vacant")
+
+
 SCENARIOS = {name[3:]: fn for name, fn in globals().items() if name.startswith("sc_")}
 
 

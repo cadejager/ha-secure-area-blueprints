@@ -131,6 +131,12 @@ variables:
   a_present: "{{ a in present_states }}"
   b_present: "{{ b in present_states }}"
   door_slug: "{{ door_name | slugify }}"
+  # A sensor that comes back online already open after a short outage (a
+  # restart, a brief dropout) may have opened long ago. After a long outage
+  # its first report is likely a real opening.
+  long_outage: >-
+    {{ trigger.id == 'opened_back' and trigger.from_state is not none
+       and (now() - trigger.from_state.last_changed).total_seconds() > 300 }}
 
 actions:
   - choose:
@@ -155,9 +161,9 @@ actions:
               option: occupied
 
       # ---------------------------------------------------------------
-      # The door sensor came back online reporting open: track occupancy,
-      # but raise no alarm (it may have opened long ago).
-      - conditions: "{{ trigger.id == 'opened_back' }}"
+      # The door sensor came back online reporting open after a short
+      # outage: track occupancy, but raise no alarm.
+      - conditions: "{{ trigger.id == 'opened_back' and not long_outage }}"
         sequence:
           - if:
               - condition: template
@@ -183,11 +189,14 @@ actions:
       # the other side becomes occupied; which way they went is settled
       # when the door closes and both sides re-check. Outside only becomes
       # occupied this way, never from an empty inside.
-      - conditions: "{{ trigger.id == 'opened' }}"
+      - conditions: "{{ trigger.id == 'opened' or long_outage }}"
         sequence:
+          # An exterior door into an empty home leaves the inside alone
+          # until the arrival wait below ends, so reopening the door cannot
+          # make the inside look occupied and cancel the alarm.
           - if:
               - condition: template
-                value_template: "{{ a in ['vacant', 'held'] }}"
+                value_template: "{{ a in ['vacant', 'held'] and (not exterior or b_present) }}"
             then:
               - action: input_select.select_option
                 target:
@@ -217,16 +226,29 @@ actions:
                       tag: "secure_areas_{{ door_slug }}"
                       message: "{{ door_name }} opened while both sides were empty."
               # Exterior door into an empty home from an empty outside: wait
-              # for an arrival.
+              # for a resident to arrive (announced by Secure Area Outside).
               - conditions: "{{ exterior and not a_present and not b_present }}"
                 sequence:
-                  - wait_template: "{{ not is_state(side_b, 'vacant') }}"
+                  - wait_for_trigger:
+                      - trigger: event
+                        event_type: secure_areas_arrival
                     timeout:
                       seconds: "{{ grace_s }}"
                     continue_on_timeout: true
+                  - variables:
+                      arrived: "{{ wait.trigger is not none }}"
                   - if:
                       - condition: template
-                        value_template: "{{ not wait.completed and is_state(mode_entity, 'on') }}"
+                        value_template: "{{ is_state(side_a, 'vacant') }}"
+                    then:
+                      - action: input_select.select_option
+                        target:
+                          entity_id: "{{ side_a }}"
+                        data:
+                          option: occupied
+                  - if:
+                      - condition: template
+                        value_template: "{{ not arrived and is_state(mode_entity, 'on') }}"
                     then:
                       - event: secure_areas_alert
                         event_data:

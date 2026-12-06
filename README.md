@@ -56,8 +56,10 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
 2. **Secure Area**, one automation per area. Pick its helpers, its doors, and
    its presence and spillover sensors, and set its timeouts:
    - **Vacate timeout:** how long an occupied area with an open door must be
-     quiet before it becomes vacant. Long for bedrooms and rooms with
-     seating, short for rooms with nowhere to sit.
+     quiet before it becomes vacant. For example 15 minutes for bedrooms, 5
+     minutes for a living area, less for rooms with nowhere to sit. A room
+     whose door is left open becomes vacant this way, on its own timeout,
+     even after everyone has left through another door.
    - **Checking timeout:** after a door closes, how long to wait for someone
      to be detected. Use about 15 minutes for bedrooms, so someone lying
      still is picked up.
@@ -84,7 +86,11 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
    cameras whenever an exterior door closes, so someone who goes out stays
    tracked only if a camera sees them. A resident arriving home marks it
    `checking` for the checking timeout, which is how the exterior doors know
-   someone is about to come in. **Minimum time away** keeps
+   someone is about to come in. Make sure each person's home state is
+   reliable (Companion app location combined with Wi-Fi or ping, or a few
+   minutes of `consider_home` on router/ping trackers), and that the camera
+   sensors only see the property (use Frigate zone sensors or masks if a
+   camera sees the street). **Minimum time away** keeps
    a phone briefly dropping off Wi-Fi from counting as an arrival.
 
 5. **Secure Area Notifier**, once per person. Pick the person, enter
