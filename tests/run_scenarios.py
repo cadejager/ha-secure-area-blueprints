@@ -280,15 +280,17 @@ def sc_out_back_in_front():
     door("back", True); wait(1)
     expect("outside after exit", area("outside"), "occupied")
     sensor("laundry_presence", False)
-    door("back", False); wait(6)
+    door("back", False); wait(1)
+    sensor("yard_person_occupancy", True); wait(1)  # seen in the yard
+    sensor("yard_person_occupancy", False); wait(5)
     expect("laundry after exit", area("laundry"), "vacant")
     wait(10)  # wandering out of camera view
     expect("outside still occupied", area("outside"), "occupied")
-    door("front", True); wait(1)  # coming in: no inside approach activity
+    door("front", True); wait(1)
     sensor("main_presence", True); wait(1)
     door("front", False)
     wait(7)
-    expect_alerts(log, [])
+    expect_alerts(log, ["outside_activity"])
     expect("main", area("main"), ["occupied", "held"])
     expect("outside after coming in", area("outside"), "vacant")
 
@@ -454,7 +456,7 @@ def sc_speak():
 
 
 def sc_exit_front_roommate_inside():
-    """Roommate in the bedroom, you go out the front door (approach sensor sees you), come back later."""
+    """Roommate in the bedroom, you go out the front door, the porch camera sees you, come back later."""
     reset(home=("alice", "bob"))
     set_area("bedroom", "held")
     set_area("main", "occupied")
@@ -463,12 +465,15 @@ def sc_exit_front_roommate_inside():
     door("front", True); wait(1)
     expect("outside after exit", area("outside"), "occupied")
     sensor("main_near_front", False)
-    door("front", False); wait(6)
+    door("front", False); wait(1)
+    sensor("porch_person_occupancy", True); wait(1)
+    sensor("porch_person_occupancy", False); wait(5)
+    expect("outside after the camera saw you", area("outside"), "occupied")
     expect("main after exit", area("main"), "vacant")
     expect("bedroom", area("bedroom"), "held")
     wait(5)
     door("front", True); wait(1)
-    expect_alerts(log, [])
+    expect_alerts(log, ["outside_activity"])
     expect("main after coming in", area("main"), "occupied")
 
 
@@ -653,6 +658,34 @@ def sc_iphone_notification():
     note = log.lines("TESTIOSNOTIFY")[0]
     expect("snapshot attached", note["data"].get("image"), "/api/camera_proxy/camera.back")
     expect("no camera button", [b["title"] for b in note["data"]["actions"]], [[]])
+
+
+def sc_leave_while_roommate_on_couch():
+    """Roommate on the couch, you go out the front door and the porch camera sees you: both stay occupied."""
+    reset(home=("alice", "bob"))
+    set_area("main", "occupied")
+    sensor("main_presence", True); sensor("main_near_front", True)
+    log = Log()
+    door("front", True); wait(1)
+    door("front", False); wait(1)
+    expect("main checking", area("main"), "checking")
+    expect("outside checking", area("outside"), "checking")
+    sensor("porch_person_occupancy", True); wait(1)
+    sensor("porch_person_occupancy", False); wait(5)
+    expect("main", area("main"), "held")
+    expect("outside", area("outside"), "occupied")
+    expect_alerts(log, ["outside_activity"])
+
+
+def sc_door_open_close_nobody_out():
+    """Someone opens the front door and closes it again without going out: Outside goes back to vacant."""
+    reset()
+    set_area("main", "occupied")
+    sensor("main_presence", True)
+    door("front", True); wait(1)
+    door("front", False); wait(6)
+    expect("outside", area("outside"), "vacant")
+    expect("main", area("main"), "held")
 
 
 SCENARIOS = {name[3:]: fn for name, fn in globals().items() if name.startswith("sc_")}

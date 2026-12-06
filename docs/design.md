@@ -108,51 +108,42 @@ asking area `occupied`.
 
 - If either side is `occupied`, `held` or `checking`: any `vacant` side becomes
   `occupied`, and any `held` side becomes `occupied` (its timer restarts).
+  Which way anyone went is not guessed; it is settled when the door closes.
 - If **both** sides are `vacant`:
   - **Interior door:** `door` alarm immediately.
   - **Exterior door:** wait a grace period (default 30 s) for an **arrival**
     (the number of `person` entities at home increases). An arrival in the
     *earlier arrival window* (default 2 min) before the door opened also
-    counts. If none arrives, raise an alarm. If Outside is `occupied`, an
-    exterior door never raises an alarm.
-
-For an exterior door, the direction matters for Outside:
-
-- **Going out** when the inside area is `occupied` or `held` and the door's
-  optional *inside approach sensors* (presence sensors that see the inside of
-  the door) were active in the last few seconds. Without them, going out is
-  assumed when the inside is occupied and Outside is vacant. Outside becomes
-  `occupied`. Approach-sensor activity with the inside vacant is treated as
-  someone coming in, so it still raises the alarm.
-- **Coming in** otherwise. The inside becomes `occupied`, and an occupied
-  Outside becomes `checking` (someone else may still be out there).
+    counts. If none arrives, raise an alarm. Outside is not marked occupied
+    from an empty inside.
 
 ### A door closes
 
-Both sides that are not `vacant` become `checking`, and each starts its
-checking timer. Detection on a side then resolves it to `held`/`occupied`;
-silence resolves it to `vacant`.
+Both sides that are `occupied` or `held` become `checking`, and each starts
+its checking timer. This applies to Outside too. Detection on a side then
+resolves it to `held`/`occupied`; silence resolves it to `vacant`.
 
 ### Outside
 
-Outside has no motion sensors of its own; its state comes from doors, people
-and optional camera person detection (for example Frigate occupancy sensors).
-Camera coverage is assumed to be partial.
+Outside works like a secure area whose sensors are the cameras' person
+detection (for example Frigate occupancy sensors). Camera coverage is assumed
+to be partial.
 
-- **Exit:** an exterior door opens from an occupied inside area → Outside
-  becomes `occupied`.
+- **Door opens** from an occupied inside area → Outside becomes `occupied`.
+- **Door closes** → Outside becomes `checking`. A camera detecting a person
+  within its checking timeout (default 3 min) makes it `occupied`; otherwise
+  it becomes `vacant`. So someone who goes out and is never seen by a camera
+  is not tracked as outside, and coming back in to an empty home needs an
+  arrival like any entry.
 - **Arrival:** a person who was away for at least the **minimum time away**
   (default 10 min) arrives home **and**, within a configurable window, a
   camera detects a person → Outside becomes `occupied`. A phone that only
   briefly dropped off Wi-Fi, or a person changing from `unknown` at a
-  restart, is not an arrival, so a camera detection right after it does not
-  mark Outside occupied.
-- **Stays occupied** while you are outside, even if no door opens for a long
-  time. Camera detections restart its timeout.
-- **Becomes vacant** when:
-  - someone comes inside and no camera sees a person for a few minutes, or
-  - the number of people home decreases (someone left), or
-  - its long safety timeout expires.
+  restart, is not an arrival.
+- **Stays occupied** while cameras keep seeing people; each detection
+  restarts its safety timeout.
+- **Becomes vacant** when the number of people home decreases (someone
+  left), or after the safety timeout (default 1 h) with no detections.
 - A camera detection while Outside is `vacant` never marks it occupied on its
   own; it only raises an **outside activity** notification.
 
@@ -300,6 +291,8 @@ notifications that were sent, including:
   and its error state.
 - Someone seen at the glass of the front door of an empty home, and someone
   at home letting a guest in.
+- Going out the front door while a roommate is on the couch, and opening
+  and closing the door without going out.
 - Walking into a room whose door was left open from an occupied area, and
   the same room alarming once the neighbor is vacant.
 - Pulling a door shut from outside while the room's sensor sees you.

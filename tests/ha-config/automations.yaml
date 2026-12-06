@@ -135,8 +135,6 @@
       people: [person.alice, person.bob]
       arrival_grace: {seconds: 5}
       arrival_lookback: {seconds: 15}
-      inside_sensors: [binary_sensor.main_near_front]
-      approach_window: 4
       security_mode: input_boolean.security_mode
 
 - id: test_door_back

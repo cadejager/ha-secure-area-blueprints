@@ -7,13 +7,14 @@ blueprint:
     raises `outside_activity` notifications when a camera detects a person.
 
 
-    Outside becomes occupied when someone goes out through an exterior door
-    (set by Secure Door), or when a person who was away for at least the
-    minimum time arrives home and a camera sees a person around the same
-    time. It becomes vacant when someone leaves home,
-    when nobody is seen for the checking timeout after someone comes in, or
-    after the safety timeout. A camera detection alone never marks Outside
-    occupied.
+    Outside works like a secure area whose sensors are the cameras. An
+    exterior door opening from an occupied inside area marks it occupied;
+    when the door closes it re-checks, and stays occupied only if a camera
+    sees a person within the checking timeout. A person who was away for at
+    least the minimum time arriving home while a camera sees a person also
+    marks it occupied. It becomes vacant when someone leaves home, or after
+    the safety timeout with no camera detections. A camera detection alone
+    never marks Outside occupied.
   domain: automation
   source_url: https://github.com/cadejager/ha-secure-area-blueprints/blob/main/blueprints/automation/secure_areas/outside.yaml
   input:
@@ -94,8 +95,8 @@ blueprint:
         checking_timeout:
           name: Checking timeout
           description: >-
-            After someone comes in, Outside becomes vacant unless a camera
-            sees a person within this time.
+            After an exterior door closes, Outside becomes vacant unless a
+            camera sees a person within this time.
           default:
             minutes: 3
           selector:
@@ -106,7 +107,7 @@ blueprint:
             Outside becomes vacant after this long with no camera detections,
             even if nobody came in.
           default:
-            hours: 2
+            hours: 1
           selector:
             duration: {}
 
