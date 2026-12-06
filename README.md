@@ -57,6 +57,8 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
      seating, short for rooms with nowhere to sit.
    - **Checking timeout:** after a door closes, how long to wait for activity.
      Make it longer than your sensors' clear delay.
+   - **Door-close settle time:** presence this soon after a door closes is
+     ignored, since the sensor may see the door or the person closing it.
    - **Robot vacuum (optional):** the vacuum entity, whether its dock is in
      this area, and which doors lie between the dock and this area.
 
@@ -64,14 +66,18 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
    For an exterior door, turn on **Exterior door**, use the Outside helper as
    side B, pick the people who live here, and optionally the presence sensors
    that see the inside of the door (they tell going out from coming in).
+   **Arrival grace period** and **earlier arrival window** set how long
+   after and before the door opens a phone arriving home still counts.
 
 4. **Secure Areas - Outside**, once. Pick the Outside helpers, the people
    who live here, and the camera person sensors (for example Frigate's
-   `binary_sensor.<camera>_person_occupancy`).
+   `binary_sensor.<camera>_person_occupancy`). **Minimum time away** keeps
+   a phone briefly dropping off Wi-Fi from counting as an arrival.
 
 5. **Secure Areas - Notifier**, once per person. Pick the person, enter
    their phone's Companion app notify action (for example
-   `notify.mobile_app_pixel_8`), and set the three notification classes:
+   `notify.mobile_app_pixel_8`), the phone type (Android or iPhone), and set
+   the three notification classes:
 
    | Class | Default sound | Typical use |
    |---|---|---|

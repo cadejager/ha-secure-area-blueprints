@@ -64,13 +64,40 @@ run a timer.
 
 ### Presence sensor triggers in an area
 
-- `vacant` → **`motion` alarm** (see *Alarms*), unless the detection is
-  explained by a door that opened from an occupied area moments before, or the
-  area is suppressed for the vacuum. The area becomes `occupied`
-  (or `held` if all its doors are closed).
-- `checking` → `held` if all its doors are closed, else `occupied`.
-- `occupied` → restart the vacate timer; becomes `held` if all doors closed.
+- `vacant` → **`motion` alarm** (see *Alarms*), unless:
+  - one of its doors is **open to an `occupied` or `held` area** (someone
+    walked in from there; the area becomes `occupied`). An area whose door
+    is open next to an occupied one is in effect disarmed, and re-arms once
+    that neighbor and then the area itself time out;
+  - one of its doors opened or closed moments before (the door handles it);
+  - or the area is suppressed for the vacuum.
+
+  Otherwise the area becomes `occupied`, or `held` if all its doors are
+  closed. Presence explained by a door that just closed makes the area
+  `checking` instead, so the checking timeout decides.
+- `checking` → `held` if all its doors are closed, else `occupied`. Presence
+  within the **door-close settle time** (default 5 s) of one of its doors
+  closing is ignored, since a sensor can see the door, or the person closing
+  it, as it swings shut. The checking timeout still decides.
+- `occupied` → restart the vacate timer; becomes `held` if all doors are
+  closed (outside the settle time).
 - `held` → no change.
+
+A Secure Area asks the Secure Doors about open doors with a
+`secure_areas_motion_check` event during its alarm confirmation delay; a door
+that is open with an `occupied` or `held` area on its other side marks the
+asking area `occupied`.
+
+### Sensors coming back online, and restarts
+
+- A door sensor that comes back from `unavailable` already open updates the
+  areas as if it opened, but raises no alarm (it may have opened long ago).
+- A presence sensor that comes back from `unavailable` already detecting
+  marks a `vacant` area `occupied`, with no alarm.
+- When Home Assistant starts or automations reload, an `occupied` or
+  `checking` area (and Outside) whose timer is not running gets its timer
+  restarted. A `held` area stays held: re-arming a room where someone may be
+  asleep is worse than leaving it disarmed until a door opens.
 
 ### Spillover sensor triggers
 
@@ -84,17 +111,19 @@ run a timer.
 - If **both** sides are `vacant`:
   - **Interior door:** `door` alarm immediately.
   - **Exterior door:** wait a grace period (default 30 s) for an **arrival**
-    (the number of `person` entities at home increases). An arrival up to the
-    grace period *before* the door opened also counts. If none arrives,
-    raise an alarm. If Outside is `occupied`, an exterior door never raises
-    an alarm.
+    (the number of `person` entities at home increases). An arrival in the
+    *earlier arrival window* (default 2 min) before the door opened also
+    counts. If none arrives, raise an alarm. If Outside is `occupied`, an
+    exterior door never raises an alarm.
 
 For an exterior door, the direction matters for Outside:
 
-- **Going out** when the door's optional *inside approach sensors* (presence
-  sensors that see the inside of the door) were active in the last few
-  seconds. Without them, going out is assumed when the inside is occupied and
-  Outside is vacant. Outside becomes `occupied`.
+- **Going out** when the inside area is `occupied` or `held` and the door's
+  optional *inside approach sensors* (presence sensors that see the inside of
+  the door) were active in the last few seconds. Without them, going out is
+  assumed when the inside is occupied and Outside is vacant. Outside becomes
+  `occupied`. Approach-sensor activity with the inside vacant is treated as
+  someone coming in, so it still raises the alarm.
 - **Coming in** otherwise. The inside becomes `occupied`, and an occupied
   Outside becomes `checking` (someone else may still be out there).
 
@@ -112,10 +141,12 @@ Camera coverage is assumed to be partial.
 
 - **Exit:** an exterior door opens from an occupied inside area → Outside
   becomes `occupied`.
-- **Arrival:** the number of people home increases **and**, within a
-  configurable window, a camera detects a person or an exterior door opens →
-  Outside becomes `occupied`. An increase with neither (for example a phone
-  rejoining Wi-Fi while its owner is inside) changes nothing.
+- **Arrival:** a person who was away for at least the **minimum time away**
+  (default 10 min) arrives home **and**, within a configurable window, a
+  camera detects a person → Outside becomes `occupied`. A phone that only
+  briefly dropped off Wi-Fi, or a person changing from `unknown` at a
+  restart, is not an arrival, so a camera detection right after it does not
+  mark Outside occupied.
 - **Stays occupied** while you are outside, even if no door opens for a long
   time. Camera detections restart its timeout.
 - **Becomes vacant** when:
@@ -131,8 +162,14 @@ While the vacuum entity is cleaning (plus a short cooldown after it docks),
 presence in an area does not raise a `motion` alarm if the vacuum could have
 reached it: the area is the vacuum's dock area, or every door on the path from
 the dock area is open. An area that became reachable during a run stays
-suppressed until the run ends, in case the vacuum is shut in. Door events are
-still processed normally during a run.
+suppressed until the run ends, in case the vacuum is shut in. The `error`
+state counts as running. Door events are still processed normally during a
+run.
+
+Known limitation: "during the run" means since the vacuum's last state
+change, so pausing and resuming, or returning to the dock, forgets doors that
+were open earlier in the run. This errs towards a false alarm, not a missed
+one.
 
 ### Away mode
 
@@ -187,8 +224,12 @@ Every notification also:
 - Is sent with high priority and `ttl: 0`, so Android delivers it
   immediately.
 - Has a button that opens the related camera in the Companion app, when
-  there is one, and optionally a second button that opens a dashboard path
-  you choose (for example a cameras dashboard).
+  there is one (Android only; iPhones still get the snapshot). Outside
+  notifications can also have a button that opens a dashboard path you
+  choose (for example a cameras dashboard); on alarms, which need two
+  buttons of their own, the dashboard button replaces the camera button.
+- On iPhones, `speak` behaves like `alarm`: iOS cannot read the message
+  aloud.
 
 Alarm notifications (`motion` and `door`) also have two buttons:
 
@@ -255,6 +296,16 @@ notifications that were sent, including:
   arriving just before the door opens.
 - A guest at home while every resident is away.
 - A phone dropping off and rejoining Wi-Fi while its owner is inside.
-- The vacuum running with some doors open and some closed, and its
-  cooldown.
+- The vacuum running with some doors open and some closed, its cooldown,
+  and its error state.
+- Someone seen at the glass of the front door of an empty home, and someone
+  at home letting a guest in.
+- Walking into a room whose door was left open from an occupied area, and
+  the same room alarming once the neighbor is vacant.
+- Pulling a door shut from outside while the room's sensor sees you.
+- A reload with an area's timer lost.
+- A phone flapping followed by a camera detection, and a camera detection
+  after a real arrival.
+- Sensors coming back from `unavailable`.
+- iPhone notifications.
 - Notification classes, buttons, speech and auto-dismiss.

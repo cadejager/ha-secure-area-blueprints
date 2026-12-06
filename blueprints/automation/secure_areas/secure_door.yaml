@@ -68,19 +68,29 @@ blueprint:
           name: Arrival grace period
           description: >-
             Exterior doors only: how long to wait for someone to arrive home
-            after the door opens into an empty home, and how recent an arrival
-            just before the door opened still counts.
+            after the door opens into an empty home.
           default:
             seconds: 30
+          selector:
+            duration: {}
+        arrival_lookback:
+          name: Earlier arrival window
+          description: >-
+            Exterior doors only: an arrival home this long before the door
+            opens also counts (a phone can join Wi-Fi well before its owner
+            reaches the door).
+          default:
+            minutes: 2
           selector:
             duration: {}
         inside_sensors:
           name: Inside approach sensors (optional)
           description: >-
             Exterior doors only: presence sensors that see the inside of this
-            door. Activity on them just before the door opens means someone is
-            going out; none means someone is coming in. Without them, the
-            direction is guessed from the two sides' states.
+            door. Activity on them just before the door opens, while the
+            inside area is occupied, means someone is going out; otherwise
+            someone is coming in. Without them, the direction is guessed from
+            the two sides' states.
           default: []
           selector:
             entity:
@@ -127,6 +137,16 @@ triggers:
     id: opened
   - trigger: state
     entity_id: !input door
+    from:
+      - unavailable
+      - unknown
+    to: "on"
+    id: opened_back
+  - trigger: event
+    event_type: secure_areas_motion_check
+    id: motion_check
+  - trigger: state
+    entity_id: !input door
     from: "on"
     to: "off"
     id: closed
@@ -139,12 +159,18 @@ variables:
   exterior: !input exterior
   people: !input people
   grace_input: !input arrival_grace
+  lookback_input: !input arrival_lookback
   inside_sensors: !input inside_sensors
   approach_window: !input approach_window
   mode_entity: !input security_mode
   camera: !input camera
   grace_s: >-
     {% set d = grace_input %}
+    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
+    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+  lookback_s: >-
+    {% set d = lookback_input %}
     {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
       + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
     {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
@@ -158,20 +184,64 @@ variables:
   recent_arrival: >-
     {{ people | count > 0 and expand(people)
        | selectattr('state', 'eq', 'home')
-       | selectattr('last_changed', '>', now() - timedelta(seconds=grace_s | float))
+       | selectattr('last_changed', '>', now() - timedelta(seconds=[grace_s | float, lookback_s | float] | max))
        | list | count > 0 }}
   going_out: >-
     {% if inside_sensors | count > 0 %}
-      {{ inside_sensors | select('is_state', 'on') | list | count > 0
+      {{ a in ['occupied', 'held'] and (inside_sensors | select('is_state', 'on') | list | count > 0
          or expand(inside_sensors)
             | selectattr('last_changed', '>', now() - timedelta(seconds=approach_window | float))
-            | list | count > 0 }}
+            | list | count > 0) }}
     {% else %}
       {{ a_present and not b_present }}
     {% endif %}
 
 actions:
   - choose:
+      # ---------------------------------------------------------------
+      # A Secure Area saw motion while vacant. If this door is open and the
+      # other side is occupied or held, someone just walked through: mark
+      # that area occupied so it raises no alarm.
+      - conditions: "{{ trigger.id == 'motion_check' }}"
+        sequence:
+          - variables:
+              asking: "{{ trigger.event.data.get('area', '') }}"
+              other: "{{ side_b if asking == side_a else (side_a if asking == side_b else '') }}"
+          - condition: template
+            value_template: >-
+              {{ other != '' and is_state(door_entity, 'on')
+                 and states(other) in ['occupied', 'held']
+                 and is_state(asking, 'vacant') }}
+          - action: input_select.select_option
+            target:
+              entity_id: "{{ asking }}"
+            data:
+              option: occupied
+
+      # ---------------------------------------------------------------
+      # The door sensor came back online reporting open: track occupancy,
+      # but raise no alarm (it may have opened long ago).
+      - conditions: "{{ trigger.id == 'opened_back' }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ a in ['vacant', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_a }}"
+                data:
+                  option: occupied
+          - if:
+              - condition: template
+                value_template: "{{ not exterior and b in ['vacant', 'held'] }}"
+            then:
+              - action: input_select.select_option
+                target:
+                  entity_id: "{{ side_b }}"
+                data:
+                  option: occupied
+
       # ---------------------------------------------------------------
       # Interior door opened.
       - conditions: "{{ trigger.id == 'opened' and not exterior }}"

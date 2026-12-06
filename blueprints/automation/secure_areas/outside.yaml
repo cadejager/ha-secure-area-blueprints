@@ -8,8 +8,9 @@ blueprint:
 
 
     Outside becomes occupied when someone goes out through an exterior door
-    (set by Secure Door), or when a person arrives home and a camera sees a
-    person around the same time. It becomes vacant when someone leaves home,
+    (set by Secure Door), or when a person who was away for at least the
+    minimum time arrives home and a camera sees a person around the same
+    time. It becomes vacant when someone leaves home,
     when nobody is seen for the checking timeout after someone comes in, or
     after the safety timeout. A camera detection alone never marks Outside
     occupied.
@@ -80,6 +81,16 @@ blueprint:
             minutes: 5
           selector:
             duration: {}
+        min_away:
+          name: Minimum time away
+          description: >-
+            An arrival only counts if the person was away at least this long,
+            so a phone briefly dropping off Wi-Fi, or a restart, is not taken
+            for someone coming home.
+          default:
+            minutes: 10
+          selector:
+            duration: {}
         checking_timeout:
           name: Checking timeout
           description: >-
@@ -125,6 +136,12 @@ triggers:
   - trigger: state
     entity_id: !input state_helper
     id: state_changed
+  - trigger: homeassistant
+    event: start
+    id: restart
+  - trigger: event
+    event_type: automation_reloaded
+    id: restart
   - trigger: event
     event_type: timer.finished
     event_data:
@@ -139,6 +156,7 @@ variables:
   camera_map: !input camera_map
   notify_activity: !input notify_activity
   arrival_input: !input arrival_window
+  min_away_input: !input min_away
   checking_input: !input checking_timeout
   safety_input: !input safety_timeout
   arrival_s: >-
@@ -148,11 +166,18 @@ variables:
     {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
   checking_s: >-
     {% set d = checking_input %}
-    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
-      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
-    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+    {% if d is mapping %}{% set s = d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float %}
+    {% else %}{% set s = as_timedelta(d | string).total_seconds() %}{% endif %}
+    {{ [s | int, 1] | max }}
   safety_s: >-
     {% set d = safety_input %}
+    {% if d is mapping %}{% set s = d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float %}
+    {% else %}{% set s = as_timedelta(d | string).total_seconds() %}{% endif %}
+    {{ [s | int, 1] | max }}
+  min_away_s: >-
+    {% set d = min_away_input %}
     {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
       + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
     {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
@@ -162,11 +187,6 @@ variables:
     {{ any_camera or (sensors | count > 0 and expand(sensors)
        | selectattr('last_changed', '>', now() - timedelta(seconds=arrival_s | float))
        | list | count > 0) }}
-  arrival_recent: >-
-    {{ people | count > 0 and expand(people)
-       | selectattr('state', 'eq', 'home')
-       | selectattr('last_changed', '>', now() - timedelta(seconds=arrival_s | float))
-       | list | count > 0 }}
 
 actions:
   - choose:
@@ -205,7 +225,7 @@ actions:
                       entity_id: "{{ timer_entity }}"
                     data:
                       duration: "{{ safety_s }}"
-              - conditions: "{{ current == 'checking' or (current == 'vacant' and arrival_recent) }}"
+              - conditions: "{{ current == 'checking' }}"
                 sequence:
                   - action: input_select.select_option
                     target:
@@ -222,19 +242,46 @@ actions:
               entity_id: "{{ trigger.entity_id }}"
               tag: "secure_areas_outside_{{ trigger.entity_id.split('.')[1] }}"
 
-      # Someone arrived home and a camera saw a person around then.
+      # Someone who was really away arrived home, and a camera saw a person
+      # around then (just before, or within the arrival window after).
       - conditions: "{{ trigger.id == 'arrived' }}"
         sequence:
           - condition: template
             value_template: >-
               {{ trigger.from_state is not none
                  and trigger.from_state.state not in ['home', 'unknown', 'unavailable']
-                 and current == 'vacant' and camera_recent }}
+                 and (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() >= min_away_s
+                 and current == 'vacant' }}
+          - if:
+              - condition: template
+                value_template: "{{ not camera_recent }}"
+            then:
+              - condition: template
+                value_template: "{{ sensors | count > 0 }}"
+              - wait_template: "{{ sensors | select('is_state', 'on') | list | count > 0 }}"
+                timeout:
+                  seconds: "{{ arrival_s }}"
+                continue_on_timeout: false
+          - condition: template
+            value_template: "{{ is_state(state_entity, 'vacant') }}"
           - action: input_select.select_option
             target:
               entity_id: "{{ state_entity }}"
             data:
               option: occupied
+
+      # Home Assistant started or automations reloaded: restart a timer the
+      # restart lost.
+      - conditions: "{{ trigger.id == 'restart' }}"
+        sequence:
+          - condition: template
+            value_template: >-
+              {{ current in ['occupied', 'held', 'checking'] and not is_state(timer_entity, 'active') }}
+          - action: timer.start
+            target:
+              entity_id: "{{ timer_entity }}"
+            data:
+              duration: "{{ checking_s if current == 'checking' else safety_s }}"
 
       # Someone left home.
       - conditions: "{{ trigger.id == 'departed' }}"

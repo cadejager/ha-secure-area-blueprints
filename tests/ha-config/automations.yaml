@@ -28,6 +28,7 @@
       checking_timeout: {seconds: 4}
       door_grace: 3
       confirm_delay: 1
+      close_settle: 2
       vacuum: vacuum.robot
       vacuum_home: true
       vacuum_cooldown: {seconds: 3}
@@ -48,6 +49,7 @@
       checking_timeout: {seconds: 4}
       door_grace: 3
       confirm_delay: 1
+      close_settle: 2
       vacuum: vacuum.robot
       vacuum_path_doors: [binary_sensor.door_bedroom]
       vacuum_cooldown: {seconds: 3}
@@ -67,6 +69,7 @@
       checking_timeout: {seconds: 4}
       door_grace: 3
       confirm_delay: 1
+      close_settle: 2
 
 - id: test_area_laundry
   alias: Area - Laundry
@@ -83,6 +86,7 @@
       checking_timeout: {seconds: 4}
       door_grace: 3
       confirm_delay: 1
+      close_settle: 2
 
 # --- Doors -----------------------------------------------------------------
 - id: test_door_bedroom
@@ -130,6 +134,7 @@
       exterior: true
       people: [person.alice, person.bob]
       arrival_grace: {seconds: 5}
+      arrival_lookback: {seconds: 15}
       inside_sensors: [binary_sensor.main_near_front]
       approach_window: 4
       security_mode: input_boolean.security_mode
@@ -161,6 +166,7 @@
       camera_map:
         binary_sensor.yard_person_occupancy: camera.back
       arrival_window: {seconds: 10}
+      min_away: {seconds: 3}
       checking_timeout: {seconds: 4}
       safety_timeout: {seconds: 30}
 
@@ -180,4 +186,17 @@
             level: warning
             logger: secure_areas_test
             message: "TESTSIREN"
+      button_timeout: {seconds: 20}
+
+# A second phone, an iPhone, logged under a different marker.
+- id: test_notifier_bob
+  alias: Notifier - Bob
+  use_blueprint:
+    path: secure_areas/notifier.yaml
+    input:
+      person: person.bob
+      notify_action: script.test_notify_ios
+      platform: ios
+      security_mode: input_boolean.security_mode
+      away_sound: speak
       button_timeout: {seconds: 20}

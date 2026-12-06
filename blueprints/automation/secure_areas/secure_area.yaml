@@ -110,12 +110,26 @@ blueprint:
           name: Alarm confirmation delay
           description: >-
             Wait this long before raising a motion alarm, so a door opening at
-            the same moment can be processed first.
+            the same moment can be processed first, and so an open door to an
+            occupied area can excuse the motion.
           default: 2
           selector:
             number:
-              min: 0
+              min: 1
               max: 30
+              unit_of_measurement: s
+        close_settle:
+          name: Door-close settle time
+          description: >-
+            After one of this area's doors closes, presence detected within
+            this many seconds is ignored when deciding whether the area is
+            still occupied (a sensor can see the door, or the person closing
+            it, as it swings shut). The checking timeout still decides.
+          default: 5
+          selector:
+            number:
+              min: 0
+              max: 60
               unit_of_measurement: s
     alarm:
       name: Alarm
@@ -199,8 +213,21 @@ triggers:
     to: "off"
     id: sensor_off
   - trigger: state
+    entity_id: !input presence_sensors
+    from:
+      - unavailable
+      - unknown
+    to: "on"
+    id: presence_back
+  - trigger: state
     entity_id: !input state_helper
     id: state_changed
+  - trigger: homeassistant
+    event: start
+    id: restart
+  - trigger: event
+    event_type: automation_reloaded
+    id: restart
   - trigger: event
     event_type: timer.finished
     event_data:
@@ -220,20 +247,23 @@ variables:
   vacuum_home: !input vacuum_home
   vacuum_path: !input vacuum_path_doors
   door_grace: !input door_grace
+  close_settle: !input close_settle
   confirm_delay: !input confirm_delay
   vacate_input: !input vacate_timeout
   checking_input: !input checking_timeout
   cooldown_input: !input vacuum_cooldown
   vacate_s: >-
     {% set d = vacate_input %}
-    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
-      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
-    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+    {% if d is mapping %}{% set s = d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float %}
+    {% else %}{% set s = as_timedelta(d | string).total_seconds() %}{% endif %}
+    {{ [s | int, 1] | max }}
   checking_s: >-
     {% set d = checking_input %}
-    {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
-      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float) | int }}
-    {% else %}{{ as_timedelta(d | string).total_seconds() | int }}{% endif %}
+    {% if d is mapping %}{% set s = d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
+      + d.get('minutes', 0) | float * 60 + d.get('seconds', 0) | float %}
+    {% else %}{% set s = as_timedelta(d | string).total_seconds() %}{% endif %}
+    {{ [s | int, 1] | max }}
   cooldown_s: >-
     {% set d = cooldown_input %}
     {% if d is mapping %}{{ (d.get('days', 0) | float * 86400 + d.get('hours', 0) | float * 3600
@@ -247,11 +277,15 @@ variables:
   any_activity: >-
     {{ (presence + spillover) | select('is_state', 'on') | list | count > 0 }}
   occupied_state: "{{ 'held' if all_doors_closed else 'occupied' }}"
+  door_settling: >-
+    {{ doors | count > 0 and expand(doors)
+       | selectattr('last_changed', '>', now() - timedelta(seconds=close_settle | float))
+       | list | count > 0 }}
   vacuum_suppressed: >-
     {% if not vacuum or states[vacuum] is none %}{{ false }}
     {% else %}
       {% set v = states[vacuum] %}
-      {% set active = v.state in ['cleaning', 'returning', 'paused'] %}
+      {% set active = v.state in ['cleaning', 'returning', 'paused', 'error'] %}
       {% set recent = (now() - v.last_changed).total_seconds() < cooldown_s | float %}
       {% if not (active or recent) %}{{ false }}
       {% elif vacuum_home %}{{ true }}
@@ -278,8 +312,13 @@ actions:
                 sequence:
                   - condition: template
                     value_template: "{{ not vacuum_suppressed }}"
+                  # A Secure Door whose door is open to an occupied or held
+                  # area answers by marking this area occupied.
+                  - event: secure_areas_motion_check
+                    event_data:
+                      area: "{{ state_entity }}"
                   - delay:
-                      seconds: "{{ confirm_delay | int }}"
+                      seconds: "{{ [confirm_delay | int, 1] | max }}"
                   # A door may have opened from an occupied side meanwhile.
                   - condition: template
                     value_template: "{{ is_state(state_entity, 'vacant') }}"
@@ -304,15 +343,20 @@ actions:
                           message: >-
                             Motion in {{ area_name }} while it was empty
                             ({{ state_attr(trigger.entity_id, 'friendly_name') or trigger.entity_id }}).
+                  # Presence explained by a door that just moved: let the
+                  # checking timeout decide instead of holding the area.
                   - action: input_select.select_option
                     target:
                       entity_id: "{{ state_entity }}"
                     data:
-                      option: "{{ 'held' if closed_now else 'occupied' }}"
+                      option: >-
+                        {% if not closed_now %}occupied
+                        {% elif recent_door %}checking
+                        {% else %}held{% endif %}
               - conditions: "{{ current == 'checking' }}"
                 sequence:
                   - condition: template
-                    value_template: "{{ not vacuum_suppressed }}"
+                    value_template: "{{ not vacuum_suppressed and not door_settling }}"
                   - action: input_select.select_option
                     target:
                       entity_id: "{{ state_entity }}"
@@ -322,7 +366,7 @@ actions:
                 sequence:
                   - if:
                       - condition: template
-                        value_template: "{{ all_doors_closed and not vacuum_suppressed }}"
+                        value_template: "{{ all_doors_closed and not vacuum_suppressed and not door_settling }}"
                     then:
                       - action: input_select.select_option
                         target:
@@ -335,6 +379,29 @@ actions:
                           entity_id: "{{ timer_entity }}"
                         data:
                           duration: "{{ vacate_s }}"
+
+      # A presence sensor came back online already detecting: assume a
+      # person rather than raise an alarm.
+      - conditions: "{{ trigger.id == 'presence_back' and current == 'vacant' }}"
+        sequence:
+          - action: input_select.select_option
+            target:
+              entity_id: "{{ state_entity }}"
+            data:
+              option: occupied
+
+      # Home Assistant started or automations reloaded: restart a timer the
+      # restart lost, so the area can still become vacant. Held is kept.
+      - conditions: "{{ trigger.id == 'restart' }}"
+        sequence:
+          - condition: template
+            value_template: >-
+              {{ current in ['occupied', 'checking'] and not is_state(timer_entity, 'active') }}
+          - action: timer.start
+            target:
+              entity_id: "{{ timer_entity }}"
+            data:
+              duration: "{{ vacate_s if current == 'occupied' else checking_s }}"
 
       # A spillover sensor detected something: only extends occupancy.
       - conditions: "{{ trigger.id == 'spillover_on' }}"
