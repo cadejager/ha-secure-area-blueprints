@@ -93,10 +93,9 @@ You can also copy the files from `blueprints/automation/secure_areas/` into
    camera sees the street). **Minimum time away** keeps
    a phone briefly dropping off Wi-Fi from counting as an arrival.
 
-5. **Secure Area Notifier**, once per person. Pick the person, enter
-   their phone's Companion app notify action (for example
-   `notify.mobile_app_pixel_8`), the phone type (Android or iPhone), and set
-   the three notification classes:
+5. **Secure Area Notifier**, once per person. Pick the person, their
+   phone (from the phones the Companion app has registered), the phone type
+   (Android or iPhone), and set the three notification classes:
 
    | Class | Default sound | Typical use |
    |---|---|---|

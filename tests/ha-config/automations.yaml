@@ -205,3 +205,12 @@
       security_mode: input_boolean.security_mode
       away_sound: speak
       button_timeout: {seconds: 20}
+
+# A notifier with no phone and no notify action: logs a warning, sends nothing.
+- id: test_notifier_no_phone
+  alias: Notifier - no phone
+  use_blueprint:
+    path: secure_areas/notifier.yaml
+    input:
+      person: person.alice
+      security_mode: input_boolean.security_mode
