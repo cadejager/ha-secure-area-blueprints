@@ -222,8 +222,11 @@ message: <human-readable text>
 
 A **Security Notifier** blueprint, used once per person, listens for these
 events and sends that person a notification through the Home Assistant
-Companion app (`notify.mobile_app_*`). Whether the person counts as home or
-away comes from their own `person` entity.
+Companion app. The phone is picked from the Companion app's devices, and the
+notifier sends through that phone's `notify.mobile_app_<device name>` action;
+an advanced input can name a different notify action instead. With neither
+set, the notifier logs a warning and sends nothing. Whether the person counts
+as home or away comes from their own `person` entity.
 
 Each notifier has three notification classes:
 

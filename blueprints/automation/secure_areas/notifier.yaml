@@ -24,11 +24,24 @@ blueprint:
             entity:
               filter:
                 - domain: person
-        notify_action:
-          name: Notify action
+        notify_device:
+          name: Phone
           description: >-
-            The Companion app notify action for this person's phone, for
-            example `notify.mobile_app_pixel_8`.
+            This person's phone, as registered by the Home Assistant
+            Companion app.
+          default: ""
+          selector:
+            device:
+              filter:
+                - integration: mobile_app
+        notify_action:
+          name: Notify action (advanced)
+          description: >-
+            Leave empty to use the phone above. Set it only to send through a
+            different action, for example `notify.mobile_app_pixel_8` if Home
+            Assistant named the phone's action differently, or a notify
+            group. This is an action, not a `notify.` entity.
+          default: ""
           selector:
             text: {}
         platform:
@@ -187,7 +200,14 @@ triggers:
 
 variables:
   person: !input person
-  notify_action: !input notify_action
+  notify_device: !input notify_device
+  notify_override: !input notify_action
+  # The Companion app names a phone's action after the device's original
+  # name (renaming the device in Home Assistant does not change it).
+  notify_action: >-
+    {% if notify_override | trim %}{{ notify_override | trim }}
+    {%- elif notify_device %}notify.mobile_app_{{ device_attr(notify_device, 'name') | slugify }}
+    {%- endif %}
   platform: !input platform
   android: "{{ platform != 'ios' }}"
   mode_entity: !input security_mode
@@ -266,6 +286,18 @@ variables:
     {{ d }}
 
 actions:
+  - if:
+      - condition: template
+        value_template: "{{ not notify_action }}"
+    then:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: secure_areas.notifier
+          message: >-
+            Secure Area Notifier for {{ person }}: no phone selected, so
+            nothing was sent.
+      - stop: No phone selected
   - choose:
       # ---------------------------------------------------------------
       - conditions: "{{ trigger.id == 'alert' and kind != '' }}"

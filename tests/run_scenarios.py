@@ -455,6 +455,15 @@ def sc_speak():
     expect("TTS sent", "TTS" in msgs, True)
 
 
+def sc_notifier_without_phone():
+    """A notifier with no phone selected logs a warning instead of failing."""
+    reset()
+    log = Log()
+    sensor("main_presence", True); wait(3)
+    expect("warning logged", len(log.lines("no phone selected")) >= 1, True)
+    expect("others still notified", len(log.notifications()) >= 1, True)
+
+
 def sc_exit_front_roommate_inside():
     """Roommate in the bedroom, you go out the front door, the porch camera sees you, come back later."""
     reset(home=("alice", "bob"))
